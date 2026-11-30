@@ -63,7 +63,7 @@ func runOpenAIImagesWithUpstream(t *testing.T, status int, upstreamBody string) 
 		service.NewConcurrencyService(nil),
 		billingService,
 		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 		cfg,
 	)
 	repo := &contentModerationHandlerTestRepo{}
