@@ -4,6 +4,7 @@ export interface PricingSyncConfig {
   enabled: boolean
   interval_minutes: number
   group_ids: number[]
+  platforms: string[]
   auto_create: boolean
   update_existing: boolean
   adopt_existing: boolean
@@ -13,10 +14,11 @@ export interface PricingSyncConfig {
 }
 
 export interface PricingSyncStep { key: string; status: string; message: string }
+export interface PricingSyncModelDiagnostic { model: string; price_model?: string; origin: string; status: string; reason: string }
 export interface PricingSyncDetail {
-  kind: string; status: string; group_id?: number; channel_id?: number; account_id?: number
+  kind: string; status: string; group_id?: number; group_name?: string; channel_id?: number; account_id?: number
   name: string; platform?: string; account_type?: string; connection_type?: string; source?: string; model?: string
-  price_model?: string; message: string; before?: Record<string, unknown>; after?: Record<string, unknown>
+  price_model?: string; message: string; models?: PricingSyncModelDiagnostic[]; before?: Record<string, unknown>; after?: Record<string, unknown>
 }
 export interface PricingSyncRun {
   id: number; trigger: string; preview: boolean; status: string; started_at: string

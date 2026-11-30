@@ -25,6 +25,7 @@ type PricingSyncConfig struct {
 	Enabled         bool       `json:"enabled"`
 	IntervalMinutes int        `json:"interval_minutes"`
 	GroupIDs        []int64    `json:"group_ids"`
+	Platforms       []string   `json:"platforms"`
 	AutoCreate      bool       `json:"auto_create"`
 	UpdateExisting  bool       `json:"update_existing"`
 	AdoptExisting   bool       `json:"adopt_existing"`
@@ -34,7 +35,7 @@ type PricingSyncConfig struct {
 }
 
 func DefaultPricingSyncConfig() PricingSyncConfig {
-	return PricingSyncConfig{IntervalMinutes: 360, AutoCreate: true, UpdateExisting: true, GroupIDs: []int64{}, LockedModels: []string{}}
+	return PricingSyncConfig{IntervalMinutes: 360, AutoCreate: true, UpdateExisting: true, GroupIDs: []int64{}, Platforms: []string{}, LockedModels: []string{}}
 }
 
 type PricingSyncStep struct {
@@ -45,21 +46,31 @@ type PricingSyncStep struct {
 
 // Details contain only safe display data, never upstream responses or credentials.
 type PricingSyncDetail struct {
-	Kind           string               `json:"kind"`
-	Status         string               `json:"status"`
-	GroupID        int64                `json:"group_id,omitempty"`
-	ChannelID      int64                `json:"channel_id,omitempty"`
-	AccountID      int64                `json:"account_id,omitempty"`
-	Name           string               `json:"name"`
-	Platform       string               `json:"platform,omitempty"`
-	AccountType    string               `json:"account_type,omitempty"`
-	ConnectionType string               `json:"connection_type,omitempty"`
-	Source         string               `json:"source,omitempty"`
-	Model          string               `json:"model,omitempty"`
-	PriceModel     string               `json:"price_model,omitempty"`
-	Message        string               `json:"message"`
-	Before         *ChannelModelPricing `json:"before,omitempty"`
-	After          *ChannelModelPricing `json:"after,omitempty"`
+	Kind           string                       `json:"kind"`
+	Status         string                       `json:"status"`
+	GroupID        int64                        `json:"group_id,omitempty"`
+	GroupName      string                       `json:"group_name,omitempty"`
+	ChannelID      int64                        `json:"channel_id,omitempty"`
+	AccountID      int64                        `json:"account_id,omitempty"`
+	Name           string                       `json:"name"`
+	Platform       string                       `json:"platform,omitempty"`
+	AccountType    string                       `json:"account_type,omitempty"`
+	ConnectionType string                       `json:"connection_type,omitempty"`
+	Source         string                       `json:"source,omitempty"`
+	Model          string                       `json:"model,omitempty"`
+	PriceModel     string                       `json:"price_model,omitempty"`
+	Message        string                       `json:"message"`
+	Models         []PricingSyncModelDiagnostic `json:"models,omitempty"`
+	Before         *ChannelModelPricing         `json:"before,omitempty"`
+	After          *ChannelModelPricing         `json:"after,omitempty"`
+}
+
+type PricingSyncModelDiagnostic struct {
+	Model      string `json:"model"`
+	PriceModel string `json:"price_model,omitempty"`
+	Origin     string `json:"origin"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason"`
 }
 
 type PricingSyncRun struct {
@@ -203,7 +214,7 @@ func (s *PricingSyncService) tick() {
 		for i := range groups {
 			g := &groups[i]
 			known[g.ID] = true
-			if s.knownGroups != nil && !s.knownGroups[g.ID] && (len(c.GroupIDs) == 0 || containsInt64(c.GroupIDs, g.ID)) {
+			if s.knownGroups != nil && !s.knownGroups[g.ID] && (len(c.GroupIDs) == 0 || containsInt64(c.GroupIDs, g.ID)) && pricingSyncPlatformInScope(c.Platforms, g.Platform) {
 				newGroup = true
 			}
 		}
@@ -242,14 +253,23 @@ func (s *PricingSyncService) SaveConfig(ctx context.Context, c PricingSyncConfig
 	if c.IntervalMinutes < 1 || c.IntervalMinutes > 525600 {
 		return c, infraerrors.BadRequest("INVALID_INTERVAL", "执行间隔应为 1 分钟至 365 天")
 	}
-	if len(c.GroupIDs) > 200 || len(c.LockedModels) > 2000 {
-		return c, infraerrors.BadRequest("INVALID_SYNC_SCOPE", "分组最多 200 个，锁定模型最多 2000 个")
+	if len(c.GroupIDs) > 200 || len(c.Platforms) > 50 || len(c.LockedModels) > 2000 {
+		return c, infraerrors.BadRequest("INVALID_SYNC_SCOPE", "分组最多 200 个，平台最多 50 个，锁定模型最多 2000 个")
 	}
 	c.GroupIDs = normalizeGroupIDList(c.GroupIDs)
+	for i := range c.Platforms {
+		c.Platforms[i] = strings.ToLower(strings.TrimSpace(c.Platforms[i]))
+	}
+	c.Platforms = dedupeAndSortModelIDs(c.Platforms)
 	c.LockedModels = dedupeAndSortModelIDs(c.LockedModels)
 	for _, id := range c.GroupIDs {
 		if _, err := s.groups.GetByIDLite(ctx, id); err != nil {
 			return c, err
+		}
+	}
+	for _, platform := range c.Platforms {
+		if strings.TrimSpace(platform) == "" {
+			return c, infraerrors.BadRequest("INVALID_SYNC_SCOPE", "平台筛选不能为空")
 		}
 	}
 	return s.repo.SaveConfig(ctx, c)
@@ -348,6 +368,14 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		return nil
 	}
 	finish := func(status string, err error) {
+		for i := range run.Details {
+			for j := range run.Details[i].Models {
+				d := &run.Details[i].Models[j]
+				if d.Status == "checking" || d.Status == "matched" {
+					d.Status, d.Reason = "not_written", "后续步骤未完成，未写入本次模型定价；请查看渠道或任务结果"
+				}
+			}
+		}
 		if err != nil && !errors.Is(err, context.Canceled) {
 			add(PricingSyncDetail{Kind: "task", Status: "failed", Message: err.Error()})
 		}
@@ -435,7 +463,8 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			bound[id] = true
 			if g := groupMap[id]; g != nil {
 				u.groups = append(u.groups, g)
-				if len(selected) == 0 || selected[id] {
+				platformSelected := pricingSyncPlatformInScope(c.Platforms, g.Platform)
+				if (len(selected) == 0 || selected[id]) && platformSelected {
 					inScope = true
 				} else {
 					outScope = true
@@ -461,7 +490,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 	}
 	for i := range groups {
 		g := &groups[i]
-		if bound[g.ID] || (len(selected) > 0 && !selected[g.ID]) {
+		if bound[g.ID] || (len(selected) > 0 && !selected[g.ID]) || !pricingSyncPlatformInScope(c.Platforms, g.Platform) {
 			continue
 		}
 		if !c.AutoCreate {
@@ -482,10 +511,12 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			}
 			for i := range accounts {
 				a := accounts[i]
-				if a.Status != StatusActive || !a.Schedulable || (a.ExpiresAt != nil && a.ExpiresAt.Before(time.Now())) {
-					continue
+				skipReason := pricingSyncAccountSkipReason(&a)
+				if skipReason == "" && !accountMatchesAvailableModelPlatform(&a, g.Platform) {
+					skipReason = "账号平台与分组不匹配，本次未请求上游模型列表"
 				}
-				if !accountMatchesAvailableModelPlatform(&a, g.Platform) {
+				if skipReason != "" {
+					add(PricingSyncDetail{Kind: "account", GroupID: g.ID, GroupName: g.Name, AccountID: a.ID, Name: a.Name, Platform: a.Platform, AccountType: a.Type, ConnectionType: pricingSyncConnection(&a), Status: "skipped", Message: skipReason})
 					continue
 				}
 				accountsByGroup[g.ID] = append(accountsByGroup[g.ID], a)
@@ -500,10 +531,13 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		return
 	}
 	type discovered struct {
-		models map[string]string
-		source string
+		models  map[string]string
+		source  string
+		message string
+		checks  []PricingSyncModelDiagnostic
 	}
 	catalogs := map[int64]discovered{}
+	accountDetailIndex := map[string]int{}
 	for _, u := range units {
 		for _, g := range u.groups {
 			for i := range accountsByGroup[g.ID] {
@@ -512,19 +546,25 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					return
 				}
 				a := &accountsByGroup[g.ID][i]
-				if _, ok := catalogs[a.ID]; ok {
-					continue
+				data, found := catalogs[a.ID]
+				if !found {
+					run.Current = "获取模型：" + a.Name
+					_ = persist()
+					models, source, message, checks := s.discover(ctx, a, run.Preview)
+					data = discovered{models: models, source: source, message: message, checks: checks}
+					catalogs[a.ID] = data
+					run.AccountsDone++
 				}
-				run.Current = "获取模型：" + a.Name
-				_ = persist()
-				models, source, message := s.discover(ctx, a, run.Preview)
-				catalogs[a.ID] = discovered{models: models, source: source}
-				run.AccountsDone++
-				status := "success"
-				if message != "" {
-					status = "warning"
+				key := fmt.Sprintf("%d:%d", g.ID, a.ID)
+				if _, exists := accountDetailIndex[key]; !exists {
+					detail := PricingSyncDetail{Kind: "account", GroupID: g.ID, GroupName: g.Name, AccountID: a.ID, Name: a.Name, Platform: a.Platform, AccountType: a.Type, ConnectionType: pricingSyncConnection(a), Source: data.source, Status: "success", Message: fmt.Sprintf("已检查 %d 个账号模型；展开查看每个模型的处理结论。", len(data.checks)), Models: append([]PricingSyncModelDiagnostic(nil), data.checks...)}
+					if data.message != "" {
+						detail.Status = "warning"
+						detail.Message = data.message
+					}
+					add(detail)
+					accountDetailIndex[key] = len(run.Details) - 1
 				}
-				add(PricingSyncDetail{Kind: "account", GroupID: g.ID, AccountID: a.ID, Name: a.Name, Platform: a.Platform, AccountType: a.Type, ConnectionType: pricingSyncConnection(a), Source: source, Status: status, Message: fmt.Sprintf("发现 %d 个可配置模型。%s", len(models), message)})
 				if err := persist(); err != nil {
 					finish("failed", err)
 					return
@@ -573,12 +613,21 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		}
 		if wildcard {
 			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: "渠道存在通配符定价，请改为具体模型后再纳入自动同步"})
+			for _, g := range u.groups {
+				for _, a := range accountsByGroup[g.ID] {
+					for model := range catalogs[a.ID].models {
+						setPricingSyncModelDiagnostic(run, accountDetailIndex, g.ID, a.ID, model, "skipped", "渠道存在通配符定价，本次跳过整个渠道")
+					}
+				}
+			}
 			run.GroupsDone += len(u.groups)
 			continue
 		}
 		candidates := map[string]map[string]bool{}
 		platforms := map[string]string{}
 		publicNames := map[string]string{}
+		type accountRef struct{ groupID, accountID int64 }
+		candidateAccounts := map[string]map[accountRef]bool{}
 		for _, g := range u.groups {
 			if len(g.ModelPricing) > 0 {
 				add(PricingSyncDetail{Kind: "group", GroupID: g.ID, Name: g.Name, Status: "warning", Message: "分组存在模型级固定价，将继续优先于渠道价格计费"})
@@ -586,6 +635,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			for _, a := range accountsByGroup[g.ID] {
 				for public, target := range catalogs[a.ID].models {
 					if g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(public) {
+						setPricingSyncModelDiagnostic(run, accountDetailIndex, g.ID, a.ID, public, "skipped", "该模型未通过分组模型白名单")
 						continue
 					}
 					key := a.Platform + "\x00" + normalizeChannelPricingModelName(public)
@@ -595,6 +645,11 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					candidates[key][target] = true
 					platforms[key] = a.Platform
 					publicNames[key] = public
+					if candidateAccounts[key] == nil {
+						candidateAccounts[key] = map[accountRef]bool{}
+					}
+					candidateAccounts[key][accountRef{groupID: g.ID, accountID: a.ID}] = true
+					setPricingSyncModelDiagnostic(run, accountDetailIndex, g.ID, a.ID, public, "checking", "通过账号映射和分组范围，正在匹配系统参考价")
 				}
 			}
 		}
@@ -623,6 +678,9 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				detail.Status = "warning"
 				detail.Message = "该公开模型映射到多个上游目标，无法唯一匹配官方参考价"
 				add(detail)
+				for ref := range candidateAccounts[key] {
+					setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, "skipped", detail.Message)
+				}
 				continue
 			}
 			index, exists := indices[key]
@@ -631,18 +689,27 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				detail.Status = "skipped"
 				detail.Message = "保留手动配置或近期手动修改的价格；自动任务不会覆盖"
 				add(detail)
+				for ref := range candidateAccounts[key] {
+					setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, "protected", detail.Message)
+				}
 				continue
 			}
 			if pricingSyncLocked(c.LockedModels, model) {
 				detail.Status = "skipped"
 				detail.Message = "模型已手动锁定"
 				add(detail)
+				for ref := range candidateAccounts[key] {
+					setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, "locked", detail.Message)
+				}
 				continue
 			}
 			if exists && !c.UpdateExisting {
 				detail.Status = "skipped"
 				detail.Message = "保留已有模型定价"
 				add(detail)
+				for ref := range candidateAccounts[key] {
+					setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, "protected", detail.Message)
+				}
 				continue
 			}
 			priceModel := model
@@ -657,6 +724,9 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				detail.PriceModel = priceModel
 				detail.Message = e.Error()
 				add(detail)
+				for ref := range candidateAccounts[key] {
+					setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, "no_price", detail.Message)
+				}
 				continue
 			}
 			detail.PriceModel = priceModel
@@ -677,6 +747,9 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					detail.Message = "参考价未变化"
 					detail.After = &candidate
 					add(detail)
+					for ref := range candidateAccounts[key] {
+						setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, "matched", "参考价已存在且未变化，等待渠道保存")
+					}
 					continue
 				}
 				prices[index] = candidate
@@ -689,6 +762,9 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			}
 			detail.After = &candidate
 			add(detail)
+			for ref := range candidateAccounts[key] {
+				setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, "matched", "已匹配系统参考价，等待渠道保存")
+			}
 		}
 		if len(prices) == 0 {
 			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: "等待账号、可用模型或明确参考价，未创建空渠道或开启空限制"})
@@ -697,6 +773,9 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		}
 		if err := validateChannelConfig(prices, nil); err != nil {
 			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: "生成的模型定价未通过系统校验，原配置保留"})
+			for _, g := range u.groups {
+				finalizePricingSyncDiagnostics(run, []int64{g.ID}, "not_written", "渠道定价校验未通过，未写入本次变更")
+			}
 			run.GroupsDone += len(u.groups)
 			continue
 		}
@@ -738,6 +817,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			id, err = s.repo.Apply(ctx, plan)
 			if err != nil {
 				add(PricingSyncDetail{Kind: "channel", Name: plan.Name, ChannelID: plan.ChannelID, Status: "failed", Message: "渠道保存失败或配置发生变化，原配置保留，请重试"})
+				finalizePricingSyncDiagnostics(run, plan.GroupIDs, "not_written", "渠道保存失败或配置已变化，未写入本次模型定价，请重试")
 				run.GroupsDone += len(plan.GroupIDs)
 				continue
 			}
@@ -745,6 +825,11 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				s.channelService.InvalidateCache()
 				s.channelService.invalidateAuthCacheForGroups(ctx, plan.GroupIDs)
 			}
+		}
+		if run.Preview {
+			finalizePricingSyncDiagnostics(run, plan.GroupIDs, "preview", "预览通过：将采用该模型的系统参考价；尚未写入，未验证实际调用")
+		} else {
+			finalizePricingSyncDiagnostics(run, plan.GroupIDs, "ready", "已采用：定价已保存且渠道已开启限制模型；未验证实际调用")
 		}
 		if plan.ChannelID == 0 {
 			run.Created++
@@ -803,6 +888,40 @@ func pricingSyncLocked(locked []string, model string) bool {
 		}
 	}
 	return false
+}
+
+func pricingSyncPlatformInScope(platforms []string, platform string) bool {
+	if len(platforms) == 0 {
+		return true
+	}
+	for _, selected := range platforms {
+		if strings.EqualFold(strings.TrimSpace(selected), NormalizeGroupPlatform(platform)) {
+			return true
+		}
+	}
+	return false
+}
+
+func pricingSyncAccountSkipReason(a *Account) string {
+	now := time.Now()
+	switch {
+	case !a.IsActive():
+		return "账号非正常启用状态，跳过模型获取与定价"
+	case !a.Schedulable:
+		return "账号已关闭调度，跳过模型获取与定价"
+	case a.ExpiresAt != nil && !now.Before(*a.ExpiresAt):
+		return "账号已到期，跳过模型获取与定价"
+	case a.IsRateLimited():
+		return "账号处于限流等待期，跳过模型获取与定价"
+	case a.IsOverloaded():
+		return "账号处于过载保护期，跳过模型获取与定价"
+	case a.TempUnschedulableUntil != nil && now.Before(*a.TempUnschedulableUntil):
+		return "账号处于临时不可调度 / 冷却期，跳过模型获取与定价"
+	case !a.IsSchedulable():
+		return "账号配额已耗尽或暂不可调度，跳过模型获取与定价"
+	default:
+		return ""
+	}
 }
 
 func pricingSyncSame(a, b ChannelModelPricing) bool {
@@ -879,7 +998,37 @@ func pricingSyncIdentity(a *Account) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *PricingSyncService) discover(ctx context.Context, a *Account, preview bool) (map[string]string, string, string) {
+func setPricingSyncModelDiagnostic(run *PricingSyncRun, indices map[string]int, groupID, accountID int64, model, status, reason string) {
+	index, ok := indices[fmt.Sprintf("%d:%d", groupID, accountID)]
+	if !ok {
+		return
+	}
+	for i := range run.Details[index].Models {
+		d := &run.Details[index].Models[i]
+		if normalizeChannelPricingModelName(d.Model) == normalizeChannelPricingModelName(model) {
+			d.Status, d.Reason = status, reason
+		}
+	}
+}
+
+// Finalize only matching outcomes; rejected models retain their original reason.
+func finalizePricingSyncDiagnostics(run *PricingSyncRun, groupIDs []int64, status, reason string) {
+	for i := range run.Details {
+		d := &run.Details[i]
+		for _, groupID := range groupIDs {
+			if d.Kind != "account" || d.GroupID != groupID {
+				continue
+			}
+			for j := range d.Models {
+				if d.Models[j].Status == "matched" {
+					d.Models[j].Status, d.Models[j].Reason = status, reason
+				}
+			}
+		}
+	}
+}
+
+func (s *PricingSyncService) discover(ctx context.Context, a *Account, preview bool) (map[string]string, string, string, []PricingSyncModelDiagnostic) {
 	identity := pricingSyncIdentity(a)
 	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -898,30 +1047,49 @@ func (s *PricingSyncService) discover(ctx context.Context, a *Account, preview b
 		_ = s.repo.SaveAccountSnapshot(ctx, PricingSyncAccountSnapshot{AccountID: a.ID, Identity: identity, Models: ids, SyncedAt: time.Now()})
 	}
 	models := map[string]string{}
-	for _, id := range ids {
+	checks := map[string]PricingSyncModelDiagnostic{}
+	inspect := func(id, target, origin string, enumerable bool) {
 		id = strings.TrimSpace(id)
-		if id == "" || strings.ContainsAny(id, "*?") || !a.IsModelSupported(id) {
-			continue
+		if id == "" {
+			return
 		}
-		models[id] = a.GetMappedModel(id)
+		if target == "" {
+			target = id
+		}
+		d := PricingSyncModelDiagnostic{Model: id, PriceModel: target, Origin: origin, Status: "checking", Reason: "通过账号规则，等待分组与价格匹配；未验证实际调用"}
+		switch {
+		case strings.ContainsAny(id, "*?") || strings.ContainsAny(target, "*?"):
+			d.Status, d.Reason = "account_filtered", "通配符规则无法枚举为具体模型，不自动生成定价"
+		case !enumerable:
+			d.Status, d.Reason = "account_filtered", "当前账号使用透传模式，此映射配置不参与模型枚举"
+		case !a.IsModelSupported(id):
+			d.Status, d.Reason = "account_filtered", "未通过账号模型映射白名单或平台能力规则"
+		default:
+			models[id] = target
+		}
+		if previous, ok := checks[id]; ok && previous.Origin != origin {
+			d.Origin = previous.Origin + "+" + origin
+		}
+		checks[id] = d
+	}
+	for _, id := range ids {
+		inspect(id, a.GetMappedModel(strings.TrimSpace(id)), source, true)
 	}
 	// Only mapping source names are public names. Targets supply reference-price
 	// identity and must never be published as extra public models.
-	if accountEnumeratesModels(a) {
-		for public, target := range a.GetModelMapping() {
-			if public == "" || strings.ContainsAny(public, "*?") || !a.IsModelSupported(public) {
-				continue
-			}
-			if target == "" {
-				target = public
-			}
-			if strings.ContainsAny(target, "*?") {
-				continue
-			}
-			models[public] = target
+	for public, target := range a.GetModelMapping() {
+		// An ignored mapping must not replace a live discovery of the same name.
+		if _, live := checks[public]; live && !accountEnumeratesModels(a) {
+			continue
 		}
+		inspect(public, target, "configured", accountEnumeratesModels(a))
 	}
-	return models, source, message
+	diagnostics := make([]PricingSyncModelDiagnostic, 0, len(checks))
+	for _, d := range checks {
+		diagnostics = append(diagnostics, d)
+	}
+	sort.Slice(diagnostics, func(i, j int) bool { return diagnostics[i].Model < diagnostics[j].Model })
+	return models, source, message, diagnostics
 }
 
 func (s *PricingSyncService) reference(ctx context.Context, platform, public, model string) (ChannelModelPricing, string, error) {

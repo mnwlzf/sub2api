@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -277,14 +278,15 @@ func (r *pricingSyncRepository) Apply(ctx context.Context, plan service.PricingS
 		}
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM groups WHERE id=ANY($1) AND status='active' AND deleted_at IS NULL FOR SHARE`, pq.Array(plan.GroupIDs))
+	rows, err := tx.QueryContext(ctx, `SELECT id,platform FROM groups WHERE id=ANY($1) AND status='active' AND deleted_at IS NULL FOR SHARE`, pq.Array(plan.GroupIDs))
 	if err != nil {
 		return 0, err
 	}
 	count := 0
 	for rows.Next() {
 		var groupID int64
-		if err := rows.Scan(&groupID); err != nil {
+		var platform string
+		if err := rows.Scan(&groupID, &platform); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -292,6 +294,19 @@ func (r *pricingSyncRepository) Apply(ctx context.Context, plan service.PricingS
 			inScope := false
 			for _, selected := range c.GroupIDs {
 				if selected == groupID {
+					inScope = true
+					break
+				}
+			}
+			if !inScope {
+				rows.Close()
+				return 0, service.ErrPricingSyncConflict
+			}
+		}
+		if len(c.Platforms) > 0 {
+			inScope := false
+			for _, selected := range c.Platforms {
+				if strings.EqualFold(selected, service.NormalizeGroupPlatform(platform)) {
 					inScope = true
 					break
 				}

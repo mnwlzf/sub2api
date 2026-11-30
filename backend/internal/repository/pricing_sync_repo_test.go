@@ -97,7 +97,7 @@ func TestPricingSyncRepositoryRollsBackRestrictionWhenPriceWriteFails(t *testing
 	mock.ExpectQuery(`SELECT status='running'`).WillReturnRows(sqlmock.NewRows([]string{"allowed"}).AddRow(true))
 	mock.ExpectQuery(`SELECT updated_at,status FROM channels`).WillReturnRows(sqlmock.NewRows([]string{"updated_at", "status"}).AddRow(now, service.StatusActive))
 	mock.ExpectExec(`UPDATE channels SET restrict_models=TRUE`).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(`SELECT id FROM groups`).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+	mock.ExpectQuery(`SELECT id,platform FROM groups`).WillReturnRows(sqlmock.NewRows([]string{"id", "platform"}).AddRow(int64(1), service.PlatformOpenAI))
 	mock.ExpectQuery(`SELECT ARRAY`).WillReturnRows(sqlmock.NewRows([]string{"same"}).AddRow(true))
 	mock.ExpectExec(`DELETE FROM channel_model_pricing`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`INSERT INTO channel_model_pricing`).WillReturnError(errors.New("write failed"))

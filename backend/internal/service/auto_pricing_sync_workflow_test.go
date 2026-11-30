@@ -40,9 +40,11 @@ func (r *pricingSyncTestChannels) ListAll(context.Context) ([]Channel, error) { 
 type pricingSyncTestFetcher struct {
 	ids      map[int64][]string
 	failures map[int64]error
+	calls    []int64
 }
 
 func (r *pricingSyncTestFetcher) FetchUpstreamSupportedModels(_ context.Context, a *Account) ([]string, error) {
+	r.calls = append(r.calls, a.ID)
 	return r.ids[a.ID], r.failures[a.ID]
 }
 
@@ -53,6 +55,7 @@ type pricingSyncTestRepo struct {
 	applies  int
 	managed  map[int64]map[string]PricingSyncManagedModel
 	stop     bool
+	applyErr error
 }
 
 func (r *pricingSyncTestRepo) SaveRun(_ context.Context, run *PricingSyncRun) error {
@@ -74,6 +77,9 @@ func (r *pricingSyncTestRepo) ManagedModels(_ context.Context, id int64) (map[st
 }
 func (r *pricingSyncTestRepo) Apply(_ context.Context, plan PricingSyncApply) (int64, error) {
 	r.applies++
+	if r.applyErr != nil {
+		return 0, r.applyErr
+	}
 	id := plan.ChannelID
 	if id == 0 {
 		id = int64(len(r.channels.channels) + 1)
@@ -152,6 +158,140 @@ func TestPricingSyncUnknownPriceDoesNotPublishEmptyChannel(t *testing.T) {
 	require.Zero(t, repo.applies)
 	require.Empty(t, repo.channels.channels)
 	require.Positive(t, repo.last.Warnings)
+}
+
+func TestPricingSyncDiagnosesEveryDiscoveredModelPerAccount(t *testing.T) {
+	s, repo, fetcher := pricingSyncTestSetup(t)
+	fetcher.ids[1] = []string{"test-official", "blocked-model", "unknown-official-model"}
+	groups := s.groups.(*pricingSyncTestGroups)
+	groups.groups[0].ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{"test-official", "unknown-official-model"}}
+	runPricingSyncTest(s, false, DefaultPricingSyncConfig())
+
+	var account *PricingSyncDetail
+	for i := range repo.last.Details {
+		if repo.last.Details[i].Kind == "account" {
+			account = &repo.last.Details[i]
+			break
+		}
+	}
+	require.NotNil(t, account)
+	require.Len(t, account.Models, 3)
+	byModel := map[string]PricingSyncModelDiagnostic{}
+	for _, model := range account.Models {
+		byModel[model.Model] = model
+	}
+	require.Equal(t, "ready", byModel["test-official"].Status)
+	require.Equal(t, "skipped", byModel["blocked-model"].Status)
+	require.Contains(t, byModel["blocked-model"].Reason, "分组模型白名单")
+	require.Equal(t, "no_price", byModel["unknown-official-model"].Status)
+	require.Contains(t, byModel["unknown-official-model"].Reason, "参考价")
+}
+
+func TestPricingSyncDiagnosticsKeepFilteredAndConfiguredAliases(t *testing.T) {
+	s, repo, fetcher := pricingSyncTestSetup(t)
+	fetcher.ids[1] = []string{"test-official", "not-in-account-allowlist"}
+	a := &s.accounts.(*pricingSyncTestAccounts).byGroup[1][0]
+	a.Credentials = map[string]any{"model_mapping": map[string]any{"test-official": "test-official", "configured-alias": "test-official", "wildcard-*": "test-official"}}
+	runPricingSyncTest(s, true, DefaultPricingSyncConfig())
+	var models []PricingSyncModelDiagnostic
+	for _, d := range repo.last.Details {
+		if d.Kind == "account" {
+			models = d.Models
+		}
+	}
+	require.Len(t, models, 4)
+	byModel := map[string]PricingSyncModelDiagnostic{}
+	for _, d := range models {
+		byModel[d.Model] = d
+	}
+	require.Equal(t, "account_filtered", byModel["not-in-account-allowlist"].Status)
+	require.Equal(t, "upstream", byModel["not-in-account-allowlist"].Origin)
+	require.Equal(t, "configured", byModel["configured-alias"].Origin)
+	require.Equal(t, "test-official", byModel["configured-alias"].PriceModel)
+	require.Equal(t, "preview", byModel["configured-alias"].Status)
+	require.Equal(t, "upstream+configured", byModel["test-official"].Origin)
+	require.Equal(t, "account_filtered", byModel["wildcard-*"].Status)
+	require.Zero(t, repo.applies)
+}
+
+func TestPricingSyncDiagnosticsReflectFailedChannelWrite(t *testing.T) {
+	s, repo, _ := pricingSyncTestSetup(t)
+	repo.applyErr = errors.New("conflicting write")
+	runPricingSyncTest(s, false, DefaultPricingSyncConfig())
+	for _, d := range repo.last.Details {
+		for _, m := range d.Models {
+			require.Equal(t, "not_written", m.Status)
+			require.Contains(t, m.Reason, "保存失败")
+		}
+	}
+	require.Empty(t, repo.channels.channels)
+}
+
+func TestPricingSyncDiagnosticsAreIndependentForSharedChannelGroups(t *testing.T) {
+	s, repo, fetcher := pricingSyncTestSetup(t)
+	groups := s.groups.(*pricingSyncTestGroups)
+	groups.groups = append(groups.groups, Group{ID: 2, Name: "Second group", Platform: PlatformOpenAI, Status: StatusActive, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"other-model"}}})
+	s.accounts.(*pricingSyncTestAccounts).byGroup[2] = s.accounts.(*pricingSyncTestAccounts).byGroup[1]
+	repo.channels.channels = []Channel{{ID: 1, Name: "shared", Status: StatusActive, GroupIDs: []int64{1, 2}}}
+	runPricingSyncTest(s, false, DefaultPricingSyncConfig())
+	statuses := map[int64]string{}
+	for _, d := range repo.last.Details {
+		if d.Kind == "account" {
+			statuses[d.GroupID] = d.Models[0].Status
+		}
+	}
+	require.Equal(t, "ready", statuses[1])
+	require.Equal(t, "skipped", statuses[2])
+	require.Equal(t, []int64{1}, fetcher.calls)
+}
+
+func TestPricingSyncNeverFetchesUnhealthyAccounts(t *testing.T) {
+	s, repo, fetcher := pricingSyncTestSetup(t)
+	accounts := s.accounts.(*pricingSyncTestAccounts)
+	base := accounts.byGroup[1][0]
+	future, past := time.Now().Add(time.Hour), time.Now().Add(-time.Hour)
+	changes := []func(*Account){
+		func(a *Account) { a.Status = "error" },
+		func(a *Account) { a.Schedulable = false },
+		func(a *Account) { a.ExpiresAt = &past },
+		func(a *Account) { a.RateLimitResetAt = &future },
+		func(a *Account) { a.OverloadUntil = &future },
+		func(a *Account) { a.TempUnschedulableUntil = &future },
+	}
+	for i, change := range changes {
+		a := base
+		a.ID = int64(i + 2)
+		change(&a)
+		accounts.byGroup[1] = append(accounts.byGroup[1], a)
+	}
+	runPricingSyncTest(s, false, DefaultPricingSyncConfig())
+	require.Equal(t, []int64{1}, fetcher.calls)
+	require.Equal(t, 1, repo.last.AccountsTotal)
+	skipped := 0
+	for _, d := range repo.last.Details {
+		if d.Kind == "account" && d.Status == "skipped" {
+			skipped++
+			require.NotEmpty(t, d.Message)
+			require.Empty(t, d.Models)
+		}
+	}
+	require.Equal(t, len(changes), skipped)
+}
+
+func TestPricingSyncScopesGroupsAndPlatformsBeforeFetchingAccounts(t *testing.T) {
+	s, repo, fetcher := pricingSyncTestSetup(t)
+	groups := s.groups.(*pricingSyncTestGroups)
+	groups.groups = append(groups.groups, Group{ID: 2, Name: "Other platform", Platform: PlatformAnthropic, Status: StatusActive}, Group{ID: 3, Name: "Other group", Platform: PlatformOpenAI, Status: StatusActive})
+	accounts := s.accounts.(*pricingSyncTestAccounts)
+	accounts.byGroup[2] = []Account{{ID: 2, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}}
+	accounts.byGroup[3] = []Account{{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}}
+	c := DefaultPricingSyncConfig()
+	c.GroupIDs = []int64{1, 2}
+	c.Platforms = []string{PlatformOpenAI}
+	runPricingSyncTest(s, false, c)
+	require.Equal(t, []int64{1}, fetcher.calls)
+	require.Equal(t, 1, repo.last.GroupsTotal)
+	require.Len(t, repo.channels.channels, 1)
 }
 
 func TestPricingSyncFallsBackToMappingWithoutPublishingTargetAsAlias(t *testing.T) {
