@@ -232,6 +232,8 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	// 字段，上游 400 "The `reasoning_content` in the thinking mode must be
 	// passed back to the API"。在共用出站点补空格占位，真实明文不覆盖。
 	body = ensureDeepSeekChatReasoningPlaceholders(account, body)
+	// AI Studio 回放工具调用时必须带 Gemini thought signature（上游新增）。
+	body = ensureGeminiChatThoughtSignatures(account, body)
 	// 免费层门禁：强制 stream:true 并补齐 bash / read 工具。仅对启用门禁的
 	// OpenCode 账号生效（默认只作用于 -free 模型），其余账号原样返回。
 	body, err = applyOpenCodeFreeTierGateBody(account, body, openCodeGateDialectChat)
