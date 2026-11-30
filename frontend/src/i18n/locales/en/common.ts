@@ -210,6 +210,7 @@ export default {
     paymentPlans: 'Plans',
     channelManagement: 'Channels',
     channelPricing: 'Channel Pricing',
+    pricingSync: 'Model & Pricing Sync',
     channelMonitor: 'Channel Monitor',
     channelStatus: 'Channel Status',
     iqStatus: 'IQ Status',

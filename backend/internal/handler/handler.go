@@ -38,6 +38,7 @@ type AdminHandlers struct {
 	ScheduledTest          *admin.ScheduledTestHandler
 	PelicanProbe           *admin.PelicanProbeHandler
 	Channel                *admin.ChannelHandler
+	PricingSync            *admin.PricingSyncHandler
 	ChannelMonitor         *admin.ChannelMonitorHandler
 	ChannelMonitorTemplate *admin.ChannelMonitorRequestTemplateHandler
 	ContentModeration      *admin.ContentModerationHandler

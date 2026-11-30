@@ -127,6 +127,7 @@ func RegisterAdminRoutes(
 
 		// 渠道管理
 		registerChannelRoutes(admin, h)
+		registerPricingSyncRoutes(admin, h)
 
 		// 渠道监控
 		registerChannelMonitorRoutes(admin, h, settingService)
@@ -878,6 +879,20 @@ func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		channels.PUT("/:id", h.Admin.Channel.Update)
 		channels.DELETE("/:id", h.Admin.Channel.Delete)
 	}
+}
+
+func registerPricingSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h.Admin.PricingSync == nil {
+		return
+	}
+	sync := admin.Group("/pricing-sync")
+	sync.GET("/config", h.Admin.PricingSync.GetConfig)
+	sync.PUT("/config", h.Admin.PricingSync.SaveConfig)
+	sync.GET("/runs", h.Admin.PricingSync.ListRuns)
+	sync.GET("/runs/:id", h.Admin.PricingSync.GetRun)
+	sync.POST("/run", h.Admin.PricingSync.Run)
+	sync.POST("/preview", h.Admin.PricingSync.Preview)
+	sync.POST("/runs/:id/cancel", h.Admin.PricingSync.Cancel)
 }
 
 func registerChannelMonitorRoutes(admin *gin.RouterGroup, h *handler.Handlers, settingService *service.SettingService) {

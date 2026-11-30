@@ -33,7 +33,13 @@ type BuildInfo struct {
 	BuildType string
 }
 
-// ProvidePricingService creates and initializes PricingService
+// ProvidePricingSyncService starts the optional pricing synchronization worker.
+func ProvidePricingSyncService(repo PricingSyncRepository, groups GroupRepository, accounts AccountRepository, channels ChannelRepository, fetcher *AccountTestService, pricing *PricingService, billing *BillingService, channelService *ChannelService) *PricingSyncService {
+	svc := NewPricingSyncService(repo, groups, accounts, channels, fetcher, pricing, billing, channelService)
+	svc.Start()
+	return svc
+}
+
 func ProvidePricingService(cfg *config.Config, remoteClient PricingRemoteClient) (*PricingService, error) {
 	svc := NewPricingService(cfg, remoteClient)
 	if err := svc.Initialize(); err != nil {
@@ -1026,6 +1032,7 @@ var ProviderSet = wire.NewSet(
 	ProvidePelicanProbeRunnerService,
 	NewGroupCapacityService,
 	NewChannelService,
+	ProvidePricingSyncService,
 	wire.Bind(new(ChannelCacheInvalidator), new(*ChannelService)),
 	NewModelPricingResolver,
 	NewModelPlazaService,

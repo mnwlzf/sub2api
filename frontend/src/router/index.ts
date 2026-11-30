@@ -538,6 +538,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/channels/pricing-sync',
+    name: 'AdminPricingSync',
+    component: () => import('@/views/admin/PricingSyncView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Model and Pricing Sync', titleKey: 'admin.pricingSync.title' }
+  },
+  {
     path: '/monitor',
     name: 'ChannelStatus',
     component: () => import('@/views/user/ChannelStatusView.vue'),

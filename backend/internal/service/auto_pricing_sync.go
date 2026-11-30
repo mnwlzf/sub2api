@@ -1,0 +1,1021 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+)
+
+var ErrPricingSyncBusy = infraerrors.Conflict("PRICING_SYNC_BUSY", "已有同步任务正在执行，请稍后重试")
+var ErrPricingSyncDisabled = infraerrors.BadRequest("PRICING_SYNC_DISABLED", "请先手动开启自动同步任务")
+var ErrPricingSyncConflict = infraerrors.Conflict("PRICING_SYNC_CONFLICT", "配置已发生变化，本次跳过，请重新执行")
+
+type PricingSyncConfig struct {
+	Enabled         bool       `json:"enabled"`
+	IntervalMinutes int        `json:"interval_minutes"`
+	GroupIDs        []int64    `json:"group_ids"`
+	AutoCreate      bool       `json:"auto_create"`
+	UpdateExisting  bool       `json:"update_existing"`
+	AdoptExisting   bool       `json:"adopt_existing"`
+	LockedModels    []string   `json:"locked_models"`
+	Revision        int64      `json:"revision"`
+	NextRunAt       *time.Time `json:"next_run_at"`
+}
+
+func DefaultPricingSyncConfig() PricingSyncConfig {
+	return PricingSyncConfig{IntervalMinutes: 360, AutoCreate: true, UpdateExisting: true, GroupIDs: []int64{}, LockedModels: []string{}}
+}
+
+type PricingSyncStep struct {
+	Key     string `json:"key"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
+}
+
+// Details contain only safe display data, never upstream responses or credentials.
+type PricingSyncDetail struct {
+	Kind           string               `json:"kind"`
+	Status         string               `json:"status"`
+	GroupID        int64                `json:"group_id,omitempty"`
+	ChannelID      int64                `json:"channel_id,omitempty"`
+	AccountID      int64                `json:"account_id,omitempty"`
+	Name           string               `json:"name"`
+	Platform       string               `json:"platform,omitempty"`
+	AccountType    string               `json:"account_type,omitempty"`
+	ConnectionType string               `json:"connection_type,omitempty"`
+	Source         string               `json:"source,omitempty"`
+	Model          string               `json:"model,omitempty"`
+	PriceModel     string               `json:"price_model,omitempty"`
+	Message        string               `json:"message"`
+	Before         *ChannelModelPricing `json:"before,omitempty"`
+	After          *ChannelModelPricing `json:"after,omitempty"`
+}
+
+type PricingSyncRun struct {
+	ID            int64               `json:"id"`
+	Trigger       string              `json:"trigger"`
+	Preview       bool                `json:"preview"`
+	Status        string              `json:"status"`
+	StartedAt     time.Time           `json:"started_at"`
+	FinishedAt    *time.Time          `json:"finished_at,omitempty"`
+	HeartbeatAt   time.Time           `json:"heartbeat_at"`
+	Current       string              `json:"current"`
+	GroupsTotal   int                 `json:"groups_total"`
+	GroupsDone    int                 `json:"groups_done"`
+	AccountsTotal int                 `json:"accounts_total"`
+	AccountsDone  int                 `json:"accounts_done"`
+	Created       int                 `json:"created"`
+	Added         int                 `json:"added"`
+	Updated       int                 `json:"updated"`
+	Skipped       int                 `json:"skipped"`
+	Warnings      int                 `json:"warnings"`
+	Steps         []PricingSyncStep   `json:"steps"`
+	Details       []PricingSyncDetail `json:"details"`
+	Catalog       map[string]any      `json:"catalog"`
+}
+
+type PricingSyncAccountSnapshot struct {
+	AccountID int64
+	Identity  string
+	Models    []string
+	SyncedAt  time.Time
+}
+
+type PricingSyncManagedModel struct {
+	Platform    string
+	Model       string
+	PriceModel  string
+	Source      string
+	Fingerprint string
+}
+
+type PricingSyncApply struct {
+	RunID             int64
+	Revision          int64
+	ChannelID         int64
+	ExpectedUpdatedAt time.Time
+	Name              string
+	GroupIDs          []int64
+	Pricing           []ChannelModelPricing
+	ManagedModels     []PricingSyncManagedModel
+}
+
+type PricingSyncRepository interface {
+	GetConfig(context.Context) (PricingSyncConfig, error)
+	SaveConfig(context.Context, PricingSyncConfig) (PricingSyncConfig, error)
+	StartRun(context.Context, string, bool, bool) (*PricingSyncRun, PricingSyncConfig, error)
+	SaveRun(context.Context, *PricingSyncRun) error
+	Heartbeat(context.Context, int64) error
+	ListRuns(context.Context) ([]PricingSyncRun, error)
+	GetRun(context.Context, int64) (*PricingSyncRun, error)
+	RequestStop(context.Context, int64) error
+	ShouldStop(context.Context, int64, int64, bool) (bool, error)
+	Apply(context.Context, PricingSyncApply) (int64, error)
+	GetAccountSnapshot(context.Context, int64, string) (*PricingSyncAccountSnapshot, error)
+	SaveAccountSnapshot(context.Context, PricingSyncAccountSnapshot) error
+	ManagedModels(context.Context, int64) (map[string]PricingSyncManagedModel, error)
+}
+
+type PricingSyncModelFetcher interface {
+	FetchUpstreamSupportedModels(context.Context, *Account) ([]string, error)
+}
+
+type PricingSyncService struct {
+	repo           PricingSyncRepository
+	groups         GroupRepository
+	accounts       AccountRepository
+	channels       ChannelRepository
+	fetcher        PricingSyncModelFetcher
+	pricing        *PricingService
+	billing        *BillingService
+	channelService *ChannelService
+	ctx            context.Context
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
+	mu             sync.Mutex
+	closed         bool
+	knownGroups    map[int64]bool
+}
+
+func NewPricingSyncService(repo PricingSyncRepository, groups GroupRepository, accounts AccountRepository, channels ChannelRepository, fetcher *AccountTestService, pricing *PricingService, billing *BillingService, channelService *ChannelService) *PricingSyncService {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &PricingSyncService{repo: repo, groups: groups, accounts: accounts, channels: channels, fetcher: fetcher, pricing: pricing, billing: billing, channelService: channelService, ctx: ctx, cancel: cancel}
+}
+
+func (s *PricingSyncService) Start() {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if groups, err := s.groups.ListActive(s.ctx); err == nil {
+			known := map[int64]bool{}
+			for i := range groups {
+				known[groups[i].ID] = true
+			}
+			s.knownGroups = known
+		}
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+				s.tick()
+			}
+		}
+	}()
+}
+
+func (s *PricingSyncService) Stop() {
+	s.mu.Lock()
+	s.closed = true
+	s.cancel()
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+func (s *PricingSyncService) tick() {
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	c, err := s.repo.GetConfig(ctx)
+	if err != nil || !c.Enabled {
+		return
+	}
+	var known map[int64]bool
+	newGroup := false
+	if c.AutoCreate {
+		groups, groupErr := s.groups.ListActive(ctx)
+		if groupErr != nil {
+			return
+		}
+		known = map[int64]bool{}
+		for i := range groups {
+			g := &groups[i]
+			known[g.ID] = true
+			if s.knownGroups != nil && !s.knownGroups[g.ID] && (len(c.GroupIDs) == 0 || containsInt64(c.GroupIDs, g.ID)) {
+				newGroup = true
+			}
+		}
+	}
+	if c.NextRunAt == nil || !time.Now().Before(*c.NextRunAt) {
+		if _, err := s.Launch(ctx, "scheduled", false, true); err == nil && known != nil {
+			s.knownGroups = known
+		}
+		return
+	}
+	if newGroup {
+		if _, err := s.Launch(ctx, "new_group", false, false); err != nil {
+			return
+		}
+	}
+	if known != nil {
+		s.knownGroups = known
+	}
+
+}
+
+func (s *PricingSyncService) Config(ctx context.Context) (PricingSyncConfig, error) {
+	return s.repo.GetConfig(ctx)
+}
+func (s *PricingSyncService) History(ctx context.Context) ([]PricingSyncRun, error) {
+	return s.repo.ListRuns(ctx)
+}
+func (s *PricingSyncService) GetRun(ctx context.Context, id int64) (*PricingSyncRun, error) {
+	return s.repo.GetRun(ctx, id)
+}
+func (s *PricingSyncService) Cancel(ctx context.Context, id int64) error {
+	return s.repo.RequestStop(ctx, id)
+}
+
+func (s *PricingSyncService) SaveConfig(ctx context.Context, c PricingSyncConfig) (PricingSyncConfig, error) {
+	if c.IntervalMinutes < 1 || c.IntervalMinutes > 525600 {
+		return c, infraerrors.BadRequest("INVALID_INTERVAL", "执行间隔应为 1 分钟至 365 天")
+	}
+	if len(c.GroupIDs) > 200 || len(c.LockedModels) > 2000 {
+		return c, infraerrors.BadRequest("INVALID_SYNC_SCOPE", "分组最多 200 个，锁定模型最多 2000 个")
+	}
+	c.GroupIDs = normalizeGroupIDList(c.GroupIDs)
+	c.LockedModels = dedupeAndSortModelIDs(c.LockedModels)
+	for _, id := range c.GroupIDs {
+		if _, err := s.groups.GetByIDLite(ctx, id); err != nil {
+			return c, err
+		}
+	}
+	return s.repo.SaveConfig(ctx, c)
+}
+
+func (s *PricingSyncService) Launch(ctx context.Context, trigger string, preview, scheduled bool) (*PricingSyncRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, infraerrors.Conflict("PRICING_SYNC_STOPPED", "服务正在关闭")
+	}
+	run, c, err := s.repo.StartRun(ctx, trigger, preview, scheduled)
+	if err != nil {
+		return nil, err
+	}
+	response := *run
+	s.wg.Add(1)
+	go func() { defer s.wg.Done(); s.execute(run, c) }()
+	return &response, nil
+}
+
+func pricingSyncSteps() []PricingSyncStep {
+	keys := []string{"catalog", "scan", "discover", "match", "apply", "refresh"}
+	steps := make([]PricingSyncStep, len(keys))
+	for i, k := range keys {
+		steps[i] = PricingSyncStep{Key: k, Status: "pending"}
+	}
+	return steps
+}
+
+func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Hour)
+	defer cancel()
+	done := make(chan struct{})
+	var leaseLost bool
+	var leaseMu sync.Mutex
+	go func() {
+		tick := time.NewTicker(10 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if err := s.repo.Heartbeat(ctx, run.ID); err != nil {
+					leaseMu.Lock()
+					leaseLost = true
+					leaseMu.Unlock()
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	defer close(done)
+	run.Steps = pricingSyncSteps()
+	run.Details = []PricingSyncDetail{}
+	add := func(d PricingSyncDetail) {
+		run.Details = append(run.Details, d)
+		if d.Status == "warning" || d.Status == "failed" {
+			run.Warnings++
+		}
+		if d.Status == "skipped" || d.Status == "warning" {
+			run.Skipped++
+		}
+	}
+	persist := func() error {
+		writeCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		return s.repo.SaveRun(writeCtx, run)
+	}
+	stage := func(i int, message string) error {
+		for j := range run.Steps {
+			if j < i && run.Steps[j].Status == "running" {
+				run.Steps[j].Status = "success"
+			}
+		}
+		run.Steps[i].Status = "running"
+		run.Steps[i].Message = message
+		run.Current = message
+		return persist()
+	}
+	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		stop, err := s.repo.ShouldStop(ctx, run.ID, c.Revision, run.Preview)
+		if err != nil {
+			return err
+		}
+		if stop {
+			return context.Canceled
+		}
+		return nil
+	}
+	finish := func(status string, err error) {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			add(PricingSyncDetail{Kind: "task", Status: "failed", Message: err.Error()})
+		}
+		if !run.Preview {
+			for i := range run.Details {
+				d := &run.Details[i]
+				if d.Status == "planned_add" || d.Status == "planned_update" {
+					d.Status = "skipped"
+					d.Message = "未写入此项变更，请查看对应渠道结果或重新执行"
+				}
+			}
+		}
+		run.Status = status
+		run.Current = status
+		now := time.Now()
+		run.FinishedAt = &now
+		for i := range run.Steps {
+			if run.Steps[i].Status == "running" {
+				if status == "completed" || status == "completed_with_warnings" {
+					run.Steps[i].Status = "success"
+				} else {
+					run.Steps[i].Status = status
+				}
+			}
+		}
+		_ = persist()
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			logger.LegacyPrintf("service.pricing_sync", "[PricingSync] Run %d panicked: %v", run.ID, r)
+			finish("failed", errors.New("同步任务异常中断，请查看服务日志并重试"))
+		}
+	}()
+	if err := stage(0, "读取系统现有定价目录（含已配置的本地覆盖）"); err != nil {
+		finish("failed", err)
+		return
+	}
+	if err := check(); err != nil {
+		finish("cancelled", err)
+		return
+	}
+	// Refresh only through the existing catalog policy (remote hash/update interval).
+	// Local-only setups remain local; this task never substitutes a new source.
+	if s.pricing.cfg != nil && strings.TrimSpace(s.pricing.cfg.Pricing.RemoteURL) != "" {
+		if err := s.pricing.syncWithRemote(); err != nil {
+			add(PricingSyncDetail{Kind: "catalog", Status: "warning", Source: "catalog", Message: "价格源刷新失败，使用系统上次成功加载的价格目录；目录时间见本次任务信息"})
+		}
+	}
+	s.pricing.reloadIfCustomFilesChanged()
+	run.Catalog = s.pricing.GetStatus()
+	run.Steps[0].Status = "success"
+	if err := stage(1, "扫描启用的分组与账号"); err != nil {
+		finish("failed", err)
+		return
+	}
+	groups, err := s.groups.ListActive(ctx)
+	if err != nil {
+		finish("failed", errors.New("读取分组失败"))
+		return
+	}
+	channels, err := s.channels.ListAll(ctx)
+	if err != nil {
+		finish("failed", errors.New("读取渠道失败"))
+		return
+	}
+	selected := map[int64]bool{}
+	for _, id := range c.GroupIDs {
+		selected[id] = true
+	}
+	groupMap := map[int64]*Group{}
+	for i := range groups {
+		groupMap[groups[i].ID] = &groups[i]
+	}
+	type unit struct {
+		channel *Channel
+		groups  []*Group
+	}
+	units := []unit{}
+	bound := map[int64]bool{}
+	for i := range channels {
+		ch := &channels[i]
+		u := unit{channel: ch}
+		inScope, outScope := false, false
+		for _, id := range ch.GroupIDs {
+			bound[id] = true
+			if g := groupMap[id]; g != nil {
+				u.groups = append(u.groups, g)
+				if len(selected) == 0 || selected[id] {
+					inScope = true
+				} else {
+					outScope = true
+				}
+			}
+		}
+		if !inScope {
+			continue
+		}
+		if outScope {
+			add(PricingSyncDetail{Kind: "channel", ChannelID: ch.ID, Name: ch.Name, Status: "warning", Message: "该渠道关联了范围外分组，请将关联分组全部纳入后同步"})
+			continue
+		}
+		if len(ch.ModelMapping) > 0 || (ch.BillingModelSource != "" && ch.BillingModelSource != BillingModelSourceChannelMapped && ch.BillingModelSource != BillingModelSourceRequested) {
+			add(PricingSyncDetail{Kind: "channel", ChannelID: ch.ID, Name: ch.Name, Status: "warning", Message: "该渠道配置了额外模型映射或上游/响应计费来源，请先核对计费模型后手动管理；本轮保留原配置"})
+			continue
+		}
+		if ch.Status != StatusActive {
+			add(PricingSyncDetail{Kind: "channel", ChannelID: ch.ID, Name: ch.Name, Status: "skipped", Message: "渠道已停用"})
+			continue
+		}
+		units = append(units, u)
+	}
+	for i := range groups {
+		g := &groups[i]
+		if bound[g.ID] || (len(selected) > 0 && !selected[g.ID]) {
+			continue
+		}
+		if !c.AutoCreate {
+			add(PricingSyncDetail{Kind: "group", GroupID: g.ID, Name: g.Name, Status: "skipped", Message: "未关联渠道，自动创建渠道已关闭"})
+			continue
+		}
+		units = append(units, unit{groups: []*Group{g}})
+	}
+	accountsByGroup := map[int64][]Account{}
+	uniqueAccounts := map[int64]bool{}
+	for _, u := range units {
+		for _, g := range u.groups {
+			run.GroupsTotal++
+			accounts, e := s.accounts.ListByGroup(ctx, g.ID)
+			if e != nil {
+				finish("failed", errors.New("读取分组账号失败，未写入渠道"))
+				return
+			}
+			for i := range accounts {
+				a := accounts[i]
+				if a.Status != StatusActive || !a.Schedulable || (a.ExpiresAt != nil && a.ExpiresAt.Before(time.Now())) {
+					continue
+				}
+				if !accountMatchesAvailableModelPlatform(&a, g.Platform) {
+					continue
+				}
+				accountsByGroup[g.ID] = append(accountsByGroup[g.ID], a)
+				uniqueAccounts[a.ID] = true
+			}
+		}
+	}
+	run.AccountsTotal = len(uniqueAccounts)
+	run.Steps[1].Status = "success"
+	if err := stage(2, "按账号类型获取模型；OAuth 与 API Key 使用各自接口"); err != nil {
+		finish("failed", err)
+		return
+	}
+	type discovered struct {
+		models map[string]string
+		source string
+	}
+	catalogs := map[int64]discovered{}
+	for _, u := range units {
+		for _, g := range u.groups {
+			for i := range accountsByGroup[g.ID] {
+				if err := check(); err != nil {
+					finish("cancelled", err)
+					return
+				}
+				a := &accountsByGroup[g.ID][i]
+				if _, ok := catalogs[a.ID]; ok {
+					continue
+				}
+				run.Current = "获取模型：" + a.Name
+				_ = persist()
+				models, source, message := s.discover(ctx, a, run.Preview)
+				catalogs[a.ID] = discovered{models: models, source: source}
+				run.AccountsDone++
+				status := "success"
+				if message != "" {
+					status = "warning"
+				}
+				add(PricingSyncDetail{Kind: "account", GroupID: g.ID, AccountID: a.ID, Name: a.Name, Platform: a.Platform, AccountType: a.Type, ConnectionType: pricingSyncConnection(a), Source: source, Status: status, Message: fmt.Sprintf("发现 %d 个可配置模型。%s", len(models), message)})
+				if err := persist(); err != nil {
+					finish("failed", err)
+					return
+				}
+			}
+		}
+	}
+	run.Steps[2].Status = "success"
+	if err := stage(3, "将模型匹配到系统参考价，未知价格不自动放行"); err != nil {
+		finish("failed", err)
+		return
+	}
+	plans := []PricingSyncApply{}
+	for _, u := range units {
+		if err := check(); err != nil {
+			finish("cancelled", err)
+			return
+		}
+		ch := u.channel
+		name := ""
+		channelID := int64(0)
+		var existing []ChannelModelPricing
+		if ch != nil {
+			name = ch.Name
+			channelID = ch.ID
+			existing = ch.ModelPricing
+		} else {
+			name = pricingSyncChannelName(u.groups[0])
+		}
+		managedModels := map[string]PricingSyncManagedModel{}
+		if channelID > 0 {
+			managedModels, err = s.repo.ManagedModels(ctx, channelID)
+			if err != nil {
+				finish("failed", errors.New("读取自动管理模型记录失败"))
+				return
+			}
+		}
+		// A wildcard would make "only priced models" admit unknown model names.
+		wildcard := false
+		for _, p := range existing {
+			for _, m := range p.Models {
+				if strings.ContainsAny(m, "*?") {
+					wildcard = true
+				}
+			}
+		}
+		if wildcard {
+			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: "渠道存在通配符定价，请改为具体模型后再纳入自动同步"})
+			run.GroupsDone += len(u.groups)
+			continue
+		}
+		candidates := map[string]map[string]bool{}
+		platforms := map[string]string{}
+		publicNames := map[string]string{}
+		for _, g := range u.groups {
+			if len(g.ModelPricing) > 0 {
+				add(PricingSyncDetail{Kind: "group", GroupID: g.ID, Name: g.Name, Status: "warning", Message: "分组存在模型级固定价，将继续优先于渠道价格计费"})
+			}
+			for _, a := range accountsByGroup[g.ID] {
+				for public, target := range catalogs[a.ID].models {
+					if g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(public) {
+						continue
+					}
+					key := a.Platform + "\x00" + normalizeChannelPricingModelName(public)
+					if candidates[key] == nil {
+						candidates[key] = map[string]bool{}
+					}
+					candidates[key][target] = true
+					platforms[key] = a.Platform
+					publicNames[key] = public
+				}
+			}
+		}
+		prices := make([]ChannelModelPricing, 0, len(existing)+len(candidates))
+		for _, p := range existing {
+			for _, m := range p.Models {
+				cp := p.Clone()
+				cp.Models = []string{m}
+				prices = append(prices, cp)
+			}
+		}
+		indices := map[string]int{}
+		for i, p := range prices {
+			indices[p.Platform+"\x00"+normalizeChannelPricingModelName(p.Models[0])] = i
+		}
+		keys := make([]string, 0, len(candidates))
+		for k := range candidates {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			model := publicNames[key]
+			platform := platforms[key]
+			detail := PricingSyncDetail{Kind: "model", ChannelID: channelID, Name: name, Platform: platform, Model: model}
+			if len(candidates[key]) != 1 {
+				detail.Status = "warning"
+				detail.Message = "该公开模型映射到多个上游目标，无法唯一匹配官方参考价"
+				add(detail)
+				continue
+			}
+			index, exists := indices[key]
+			managed, isManaged := managedModels[key]
+			if exists && ((!isManaged && !c.AdoptExisting) || (isManaged && managed.Fingerprint != pricingSyncFingerprint(prices[index]))) {
+				detail.Status = "skipped"
+				detail.Message = "保留手动配置或近期手动修改的价格；自动任务不会覆盖"
+				add(detail)
+				continue
+			}
+			if pricingSyncLocked(c.LockedModels, model) {
+				detail.Status = "skipped"
+				detail.Message = "模型已手动锁定"
+				add(detail)
+				continue
+			}
+			if exists && !c.UpdateExisting {
+				detail.Status = "skipped"
+				detail.Message = "保留已有模型定价"
+				add(detail)
+				continue
+			}
+			priceModel := model
+			for target := range candidates[key] {
+				if strings.TrimSpace(target) != "" {
+					priceModel = target
+				}
+			}
+			candidate, source, e := s.reference(ctx, platform, model, priceModel)
+			if e != nil {
+				detail.Status = "warning"
+				detail.PriceModel = priceModel
+				detail.Message = e.Error()
+				add(detail)
+				continue
+			}
+			detail.PriceModel = priceModel
+			detail.Source = source
+			if exists {
+				old := prices[index].Clone()
+				detail.Before = &old
+				candidate.TimePricing = old.TimePricing
+				candidate.FastMultiplier = old.FastMultiplier
+				candidate.FlexMultiplier = old.FlexMultiplier
+				candidate.UltrafastMultiplier = old.UltrafastMultiplier
+				candidate.ID = old.ID
+				candidate.ChannelID = old.ChannelID
+				candidate.CreatedAt = old.CreatedAt
+				candidate.UpdatedAt = old.UpdatedAt
+				if pricingSyncSame(old, candidate) {
+					detail.Status = "unchanged"
+					detail.Message = "参考价未变化"
+					detail.After = &candidate
+					add(detail)
+					continue
+				}
+				prices[index] = candidate
+				detail.Status = "planned_update"
+				detail.Message = "按系统参考价更新"
+			} else {
+				prices = append(prices, candidate)
+				detail.Status = "planned_add"
+				detail.Message = "新增模型参考定价"
+			}
+			detail.After = &candidate
+			add(detail)
+		}
+		if len(prices) == 0 {
+			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: "等待账号、可用模型或明确参考价，未创建空渠道或开启空限制"})
+			run.GroupsDone += len(u.groups)
+			continue
+		}
+		if err := validateChannelConfig(prices, nil); err != nil {
+			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: "生成的模型定价未通过系统校验，原配置保留"})
+			run.GroupsDone += len(u.groups)
+			continue
+		}
+		plan := PricingSyncApply{RunID: run.ID, Revision: c.Revision, ChannelID: channelID, Name: name, Pricing: prices}
+		for _, d := range run.Details {
+			if d.Kind == "model" && d.Name == name && (d.Status == "planned_add" || d.Status == "planned_update" || d.Status == "unchanged") {
+				if d.After != nil {
+					plan.ManagedModels = append(plan.ManagedModels, PricingSyncManagedModel{Platform: d.Platform, Model: normalizeChannelPricingModelName(d.Model), PriceModel: d.PriceModel, Source: d.Source, Fingerprint: pricingSyncFingerprint(*d.After)})
+				}
+			}
+		}
+		for _, g := range u.groups {
+			plan.GroupIDs = append(plan.GroupIDs, g.ID)
+		}
+		if ch != nil {
+			plan.ExpectedUpdatedAt = ch.UpdatedAt
+		}
+		plans = append(plans, plan)
+	}
+	run.Steps[3].Status = "success"
+	if err := stage(4, "保存渠道定价并同时开启限制模型"); err != nil {
+		finish("failed", err)
+		return
+	}
+	for _, plan := range plans {
+		if err := check(); err != nil {
+			finish("cancelled", err)
+			return
+		}
+		run.Current = "处理渠道：" + plan.Name
+		_ = persist()
+		id := plan.ChannelID
+		status := "success"
+		message := "定价与限制模型已一起保存"
+		if run.Preview {
+			status = "preview"
+			message = "预览：将保存定价并开启限制模型"
+		} else {
+			id, err = s.repo.Apply(ctx, plan)
+			if err != nil {
+				add(PricingSyncDetail{Kind: "channel", Name: plan.Name, ChannelID: plan.ChannelID, Status: "failed", Message: "渠道保存失败或配置发生变化，原配置保留，请重试"})
+				run.GroupsDone += len(plan.GroupIDs)
+				continue
+			}
+			if s.channelService != nil {
+				s.channelService.InvalidateCache()
+				s.channelService.invalidateAuthCacheForGroups(ctx, plan.GroupIDs)
+			}
+		}
+		if plan.ChannelID == 0 {
+			run.Created++
+		}
+		for i := range run.Details {
+			d := &run.Details[i]
+			if d.Name == plan.Name && d.Kind == "model" {
+				if d.Status == "planned_add" {
+					run.Added++
+					if !run.Preview {
+						d.Status = "added"
+					}
+				}
+				if d.Status == "planned_update" {
+					run.Updated++
+					if !run.Preview {
+						d.Status = "updated"
+					}
+				}
+			}
+		}
+		run.GroupsDone += len(plan.GroupIDs)
+		add(PricingSyncDetail{Kind: "channel", Name: plan.Name, ChannelID: id, Status: status, Message: message})
+		if err := persist(); err != nil {
+			finish("failed", err)
+			return
+		}
+	}
+	run.Steps[4].Status = "success"
+	if err := stage(5, "渠道缓存和鉴权缓存已刷新，模型广场按现有可见性规则读取结果"); err != nil {
+		finish("failed", err)
+		return
+	}
+	if run.Preview {
+		run.Steps[5].Message = "预览完成，未修改渠道、限制模型或模型广场"
+	}
+	run.Steps[5].Status = "success"
+	leaseMu.Lock()
+	lost := leaseLost
+	leaseMu.Unlock()
+	if lost {
+		finish("failed", errors.New("任务执行权已丢失，请重新执行"))
+		return
+	}
+	status := "completed"
+	if run.Warnings > 0 {
+		status = "completed_with_warnings"
+	}
+	finish(status, nil)
+}
+
+func pricingSyncLocked(locked []string, model string) bool {
+	for _, m := range locked {
+		if normalizeChannelPricingModelName(m) == normalizeChannelPricingModelName(model) {
+			return true
+		}
+	}
+	return false
+}
+
+func pricingSyncSame(a, b ChannelModelPricing) bool {
+	return pricingSyncFingerprint(a) == pricingSyncFingerprint(b)
+}
+
+func pricingSyncCanonical(pricing ChannelModelPricing) []byte {
+	pricing = pricing.Clone()
+	// Match the scales of the legacy channel price columns before comparing
+	// a generated card with one read back from PostgreSQL.
+	if pricing.ImageOutputPrice != nil {
+		pricing.ImageOutputPrice = pricingSyncFloat(math.Round(*pricing.ImageOutputPrice*1e8) / 1e8)
+	}
+	if pricing.PerRequestPrice != nil {
+		pricing.PerRequestPrice = pricingSyncFloat(math.Round(*pricing.PerRequestPrice*1e10) / 1e10)
+	}
+	pricing.ID = 0
+	pricing.ChannelID = 0
+	pricing.CreatedAt = time.Time{}
+	pricing.UpdatedAt = time.Time{}
+	if len(pricing.Intervals) == 0 {
+		pricing.Intervals = nil
+	}
+	if len(pricing.ReasoningEffortMultipliers) == 0 {
+		pricing.ReasoningEffortMultipliers = nil
+	}
+	if pricing.BillingMode == "" {
+		pricing.BillingMode = BillingModeToken
+	}
+	for i := range pricing.Intervals {
+		pricing.Intervals[i].ID = 0
+		pricing.Intervals[i].PricingID = 0
+		pricing.Intervals[i].CreatedAt = time.Time{}
+		pricing.Intervals[i].UpdatedAt = time.Time{}
+	}
+	raw, _ := json.Marshal(pricing)
+	var value any
+	_ = json.Unmarshal(raw, &value)
+	var normalize func(any) any
+	normalize = func(v any) any {
+		switch typed := v.(type) {
+		case float64:
+			return math.Round(typed*1e12) / 1e12
+		case map[string]any:
+			for k, item := range typed {
+				typed[k] = normalize(item)
+			}
+		case []any:
+			for i, item := range typed {
+				typed[i] = normalize(item)
+			}
+		}
+		return v
+	}
+	raw, _ = json.Marshal(normalize(value))
+	return raw
+}
+
+func pricingSyncFingerprint(pricing ChannelModelPricing) string {
+	body := pricingSyncCanonical(pricing)
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+func pricingSyncIdentity(a *Account) string {
+	identity := map[string]any{"platform": a.Platform, "type": a.Type, "proxy_id": a.ProxyID, "model_mapping": a.GetModelMapping()}
+	for _, key := range []string{"base_url", "api_base_url", "provider", "account_id", "api_key"} {
+		if value, ok := a.Credentials[key]; ok {
+			identity[key] = value
+		}
+	}
+	body, _ := json.Marshal(identity)
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *PricingSyncService) discover(ctx context.Context, a *Account, preview bool) (map[string]string, string, string) {
+	identity := pricingSyncIdentity(a)
+	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ids, err := s.fetcher.FetchUpstreamSupportedModels(fetchCtx, a)
+	source := "upstream"
+	message := ""
+	if err != nil || len(ids) == 0 {
+		message = "实时模型列表不可用，保留原配置并尝试已配置模型或历史记录。"
+		source = "configured"
+		if snapshot, e := s.repo.GetAccountSnapshot(ctx, a.ID, identity); e == nil && snapshot != nil {
+			ids = snapshot.Models
+			source = "history"
+			message += fmt.Sprintf("历史记录时间：%s。", snapshot.SyncedAt.Format(time.RFC3339))
+		}
+	} else if !preview {
+		_ = s.repo.SaveAccountSnapshot(ctx, PricingSyncAccountSnapshot{AccountID: a.ID, Identity: identity, Models: ids, SyncedAt: time.Now()})
+	}
+	models := map[string]string{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || strings.ContainsAny(id, "*?") || !a.IsModelSupported(id) {
+			continue
+		}
+		models[id] = a.GetMappedModel(id)
+	}
+	// Only mapping source names are public names. Targets supply reference-price
+	// identity and must never be published as extra public models.
+	if accountEnumeratesModels(a) {
+		for public, target := range a.GetModelMapping() {
+			if public == "" || strings.ContainsAny(public, "*?") || !a.IsModelSupported(public) {
+				continue
+			}
+			if target == "" {
+				target = public
+			}
+			if strings.ContainsAny(target, "*?") {
+				continue
+			}
+			models[public] = target
+		}
+	}
+	return models, source, message
+}
+
+func (s *PricingSyncService) reference(ctx context.Context, platform, public, model string) (ChannelModelPricing, string, error) {
+	result := ChannelModelPricing{Platform: platform, Models: []string{public}, BillingMode: BillingModeToken}
+	if price, ok := getDefaultGrokImagineImagePrice(model, ImageBillingSize2K); ok {
+		result.BillingMode = BillingModeImage
+		result.PerRequestPrice = pricingSyncFloat(price)
+		for index, label := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K} {
+			value, _ := getDefaultGrokImagineImagePrice(model, label)
+			result.Intervals = append(result.Intervals, PricingInterval{TierLabel: label, PerRequestPrice: pricingSyncFloat(value), SortOrder: index})
+		}
+		return result, "builtin", nil
+	}
+	if price, ok := getDefaultGrokImagineVideoPrice(model, VideoBillingResolution480P); ok {
+		result.BillingMode = BillingModeVideo
+		result.PerRequestPrice = pricingSyncFloat(price)
+		for index, label := range []string{VideoBillingResolution480P, VideoBillingResolution720P, VideoBillingResolution1080P} {
+			value, _ := getDefaultGrokImagineVideoPrice(model, label)
+			result.Intervals = append(result.Intervals, PricingInterval{TierLabel: label, PerRequestPrice: pricingSyncFloat(value), SortOrder: index})
+		}
+		return result, "builtin", nil
+	}
+	card := s.pricing.GetIdentifiedModelPricing(model)
+	source := "catalog"
+	if card == nil {
+		if _, ok := s.billing.fallbackPrices[strings.ToLower(strings.TrimSpace(model))]; !ok {
+			return result, "", errors.New("未匹配到明确参考价，未新增或覆盖定价")
+		}
+		source = "builtin"
+	}
+	if card != nil && card.TokenPricingAbsent {
+		if card.OutputCostPerImage > 0 {
+			result.BillingMode = BillingModeImage
+			result.PerRequestPrice = pricingSyncFloat(s.billing.getDefaultImagePrice(model, ImageBillingSize1K))
+			for index, label := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K} {
+				value := s.billing.getDefaultImagePrice(model, label)
+				result.Intervals = append(result.Intervals, PricingInterval{TierLabel: label, PerRequestPrice: pricingSyncFloat(value), SortOrder: index})
+			}
+			return result, source, nil
+		}
+		return result, source, errors.New("该计费类型缺少可用参考价，等待手动配置")
+	}
+	if card != nil && (card.Mode == "video_generation" || card.Mode == "audio_transcription" || card.Mode == "audio_speech") {
+		return result, source, errors.New("该模型需要专用计费价格，现有目录无法完整生成，等待手动配置")
+	}
+	mp, err := s.billing.GetModelPricing(model)
+	if err != nil {
+		return result, source, errors.New("参考价解析失败，保留原配置")
+	}
+	result.InputPrice = pricingSyncFloat(mp.InputPricePerToken)
+	result.OutputPrice = pricingSyncFloat(mp.OutputPricePerToken)
+	result.CacheWritePrice = pricingSyncFloat(mp.CacheCreationPricePerToken)
+	result.CacheReadPrice = pricingSyncFloat(mp.CacheReadPricePerToken)
+	result.CacheWrite12hPrice = mp.CacheCreation12hPricePerToken
+	if mp.SupportsCacheBreakdown {
+		result.CacheWrite1hPrice = pricingSyncFloat(mp.CacheCreation1hPrice)
+	}
+	result.ImageInputPrice = pricingSyncFloat(mp.ImageInputPricePerToken)
+	result.ImageOutputPrice = pricingSyncFloat(mp.ImageOutputPricePerToken)
+	result.ReasoningEffortMultipliers = mp.ReasoningEffortMultipliers
+	resolver := NewModelPricingResolver(nil, s.billing)
+	sched, err := s.billing.ResolveContextPricingSchedule(ctx, resolver, ContextPricingScheduleInput{Model: model, Platform: platform})
+	if err != nil {
+		return result, source, errors.New("参考价阶梯解析失败，保留原配置")
+	}
+	if sched != nil && len(sched.Tiers) > 1 {
+		result.Intervals = plazaIntervalsFromTiers(sched.Tiers)
+	}
+	return result, source, nil
+}
+
+func pricingSyncFloat(v float64) *float64 { return &v }
+
+func pricingSyncConnection(a *Account) string {
+	if a.IsOAuth() {
+		return "official_oauth"
+	}
+	base := strings.ToLower(strings.TrimSpace(a.GetCredential("base_url")))
+	if base == "" {
+		return "official_api"
+	}
+	for _, host := range []string{"https://api.openai.com", "https://api.anthropic.com", "https://generativelanguage.googleapis.com", "https://api.x.ai", "https://api.deepseek.com"} {
+		if base == host || strings.HasPrefix(base, host+"/") {
+			return "official_api"
+		}
+	}
+	return "relay_api"
+}
+
+func pricingSyncChannelName(group *Group) string {
+	suffix := fmt.Sprintf(" [%d]", group.ID)
+	prefix := []rune("自动定价 · " + group.Name)
+	if limit := 100 - len([]rune(suffix)); len(prefix) > limit {
+		prefix = prefix[:limit]
+	}
+	return string(prefix) + suffix
+}

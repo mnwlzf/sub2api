@@ -1,0 +1,21 @@
+export default {
+  pricingSync: {
+    showLive: '有任务正在执行，点击查看实时进度',
+    perSecond: '秒', perImage: '张', perRequest: '次',
+    adoptExisting: '接管原有手动价格（按参考价覆盖）',
+    connections: { official_oauth: '官方 OAuth', official_api: '官方 API', relay_api: '自定义 / 中转 API' },
+    title: '模型与定价自动同步', enabled: '自动同步已开启', disabled: '自动同步已关闭',
+    intro: '设置自动执行频率、分组范围和渠道创建方式。在此查看每轮任务进度、账号模型来源、参考价格以及历史结果。关闭页面后任务仍会继续。',
+    sourceNote: '价格始终使用系统当前定价目录和已配置覆盖来源，不采集中转站采购价。OAuth、官方 API 和中转 API 按账号类型使用各自的模型发现接口。官方接口不可用时回退已配置模型或最近一次成功记录，并清楚标出来源。',
+    preview: '预览变化', stop: '停止后续处理', runNow: '立即同步', refresh: '刷新', inProgress: '任务进行中', progress: '分组 {done}/{total}', accountProgress: '账号 {done}/{total}', running: '进行中',
+    nextRun: '下次自动执行', notScheduled: '尚未排期', lastResult: '最近执行状态', noRuns: '暂无执行记录', catalog: '当前参考价目录', catalogTime: '目录更新时间', models: '个模型', settings: '任务设置', settingsHint: '首次开启或修改管理范围后，先预览确认影响；保存设置后可手动运行或按频率自动运行。', enableLabel: '启用自动同步', enableHint: '新任务默认关闭，只有保存后才开始定时执行。', interval: '执行频率', minutes: '分钟', hours: '小时', days: '天', scope: '管理分组', allGroups: '全部启用分组', selectedGroups: '仅指定分组', autoCreate: '为未关联渠道的分组自动建价', updateManaged: '更新任务已管理的参考价格', save: '保存设置', saveSettings: '保存设置',
+    limitTitle: '限制模型', limitAuto: '自动开启', limitHint: '成功写入非空、可定价的模型列表时，与渠道定价在同一事务中开启“仅允许定价列表中的模型”。未知价格不会加入名单，空列表不会发布限制。已有宽泛通配符会阻止任务接管并显示原因。', lockedModels: '手动锁定的模型', lockedPlaceholder: '每行一个模型名称', lockedHint: '锁定后任务保留现价；你手动修改的价格也会被识别并保留，后续任务不会覆盖。', safetyHint: '执行失败时保留原定价。任务发现的模型消失时不自动删价；模型级分组价格仍优先于渠道价格。按次、视频、图片等无法从系统参考价完整生成的类型会显示待处理，不猜价。',
+    execution: '执行流程与结果', empty: '暂无执行记录', emptyHint: '你可以先保存配置，再运行一次预览查看将产生的变更。', previewLabel: '只读预览', previewHint: '这是预览结果：没有修改任何渠道价格、模型白名单或渠道关联。确认后请点击“立即同步”。', waiting: '等待处理',
+    steps: { catalog: '读取价格目录', scan: '扫描分组与账号', discover: '获取账号可用模型', match: '匹配系统参考价', apply: '保存价格并开启限制', refresh: '刷新缓存并更新模型广场' },
+    summaryCreated: '新建渠道 {count}', summaryAdded: '新增模型 {count}', summaryUpdated: '更新模型 {count}', summaryWarnings: '警告 {count}', allDetails: '全部明细', accounts: '账号明细', modelChanges: '模型与价格', issues: '警告与跳过', search: '搜索分组、账号或模型…', object: '分组 / 账号 / 模型', source: '账号与价格来源', result: '结果', detail: '说明与价格变化', priceDetails: '查看输入、输出、缓存和阶梯价格', priceFields: { input_price: '输入', output_price: '输出', cache_write_price: '缓存写入', cache_write_1h_price: '缓存写入（1 小时）', cache_write_12h_price: '缓存写入（12 小时）', cache_read_price: '缓存读取', image_input_price: '图片输入', image_output_price: '图片输出', per_request_price: '按次 / 媒体单价' }, tier: '阶梯 {index}', resync: '重新同步', tiers: '长上下文阶梯：{count} 档', noDetails: '当前筛选下没有明细', history: '执行历史', historyHint: '最近 100 次执行；选择记录可查看每一步与价格变化。', time: '开始时间', trigger: '触发方式', changes: '模型变化', actions: '操作', view: '查看', stopRequested: '已请求停止后续处理',
+    triggers: { manual: '手动同步', scheduled: '定时执行', preview: '预览变更', new_group: '新分组补全' },
+    status: { planned_add: '计划新增', planned_update: '计划更新', running: '进行中', completed: '成功', completed_with_warnings: '完成，有警告', failed: '失败', cancelled: '已停止', interrupted: '执行中断', pending: '等待中', success: '成功', preview: '预览', added: '新增', updated: '已更新', unchanged: '价格未变', skipped: '跳过', warning: '待处理' },
+    sources: { upstream: '账号上游模型列表', configured: '账号现有模型配置', history: '上次成功模型列表', catalog: '系统定价目录', builtin: '系统内置参考价' },
+    invalidInterval: '执行频率范围为 1 分钟至 365 天。', selectGroup: '请选择至少一个分组。', saved: '自动同步设置已保存。', loadError: '读取同步状态失败，请重试。', unsaved: '设置有未保存的更改；保存后即可预览或运行。',
+  },
+}

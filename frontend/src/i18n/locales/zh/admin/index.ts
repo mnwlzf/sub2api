@@ -9,6 +9,7 @@ import promptAudit from './promptAudit'
 import promptTemplates from './promptTemplates'
 import plugins from './plugins'
 import codex from './codex'
+import pricingSync from './pricingSync'
 
 export default {
   ...overview,
@@ -22,4 +23,5 @@ export default {
   ...promptTemplates,
   ...plugins,
   ...codex,
+  ...pricingSync,
 }

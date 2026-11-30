@@ -1,0 +1,381 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
+)
+
+type pricingSyncRepository struct{ db *sql.DB }
+
+func NewPricingSyncRepository(db *sql.DB) service.PricingSyncRepository {
+	return &pricingSyncRepository{db: db}
+}
+
+func readPricingSyncConfig(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, lock bool) (service.PricingSyncConfig, error) {
+	c := service.DefaultPricingSyncConfig()
+	var raw []byte
+	query := `SELECT config,revision,next_run_at FROM model_pricing_sync_config WHERE id=1`
+	if lock {
+		query += ` FOR UPDATE`
+	}
+	err := q.QueryRowContext(ctx, query).Scan(&raw, &c.Revision, &c.NextRunAt)
+	if err != nil {
+		return c, err
+	}
+	revision, next := c.Revision, c.NextRunAt
+	if err = json.Unmarshal(raw, &c); err != nil {
+		return c, err
+	}
+	c.Revision = revision
+	c.NextRunAt = next
+	return c, nil
+}
+
+func (r *pricingSyncRepository) GetConfig(ctx context.Context) (service.PricingSyncConfig, error) {
+	return readPricingSyncConfig(ctx, r.db, false)
+}
+
+func (r *pricingSyncRepository) SaveConfig(ctx context.Context, c service.PricingSyncConfig) (service.PricingSyncConfig, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return c, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	current, err := readPricingSyncConfig(ctx, tx, true)
+	if err != nil {
+		return c, err
+	}
+	if current.Revision != c.Revision {
+		return c, service.ErrPricingSyncConflict
+	}
+	next := time.Now().Add(time.Duration(c.IntervalMinutes) * time.Minute)
+	c.Revision++
+	c.NextRunAt = nil
+	if c.Enabled {
+		c.NextRunAt = &next
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return c, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE model_pricing_sync_config SET config=$1,revision=$2,next_run_at=$3,updated_at=NOW() WHERE id=1`, raw, c.Revision, c.NextRunAt)
+	if err != nil {
+		return c, err
+	}
+	return c, tx.Commit()
+}
+
+func (r *pricingSyncRepository) StartRun(ctx context.Context, trigger string, preview, scheduled bool) (*service.PricingSyncRun, service.PricingSyncConfig, error) {
+	c := service.DefaultPricingSyncConfig()
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, c, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	c, err = readPricingSyncConfig(ctx, tx, true)
+	if err != nil {
+		return nil, c, err
+	}
+	if !preview && !c.Enabled {
+		return nil, c, service.ErrPricingSyncDisabled
+	}
+	if scheduled && trigger != "new_group" && c.NextRunAt != nil && time.Now().Before(*c.NextRunAt) {
+		return nil, c, service.ErrPricingSyncBusy
+	}
+	// A dead process must not leave a permanent running task. Only the holder of
+	// this singleton row may reclaim the expired lease and insert a successor.
+	_, err = tx.ExecContext(ctx, `UPDATE model_pricing_sync_runs SET status='interrupted',finished_at=NOW() WHERE status='running' AND heartbeat_at < NOW()-INTERVAL '2 minutes'`)
+	if err != nil {
+		return nil, c, err
+	}
+	var busy bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM model_pricing_sync_runs WHERE status='running')`).Scan(&busy)
+	if err != nil {
+		return nil, c, err
+	}
+	if busy {
+		return nil, c, service.ErrPricingSyncBusy
+	}
+	run := &service.PricingSyncRun{Trigger: trigger, Preview: preview, Status: "running", StartedAt: time.Now(), HeartbeatAt: time.Now(), Current: "queued", Steps: []service.PricingSyncStep{}, Details: []service.PricingSyncDetail{}}
+	err = tx.QueryRowContext(ctx, `INSERT INTO model_pricing_sync_runs (preview) VALUES($1) RETURNING id,started_at,heartbeat_at`, preview).Scan(&run.ID, &run.StartedAt, &run.HeartbeatAt)
+	if err != nil {
+		return nil, c, err
+	}
+	raw, err := json.Marshal(run)
+	if err != nil {
+		return nil, c, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE model_pricing_sync_runs SET result=$1 WHERE id=$2`, raw, run.ID)
+	if err != nil {
+		return nil, c, err
+	}
+	if !preview {
+		_, err = tx.ExecContext(ctx, `UPDATE model_pricing_sync_config SET next_run_at=NOW()+$1 * INTERVAL '1 minute' WHERE id=1`, c.IntervalMinutes)
+		if err != nil {
+			return nil, c, err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM model_pricing_sync_runs WHERE status<>'running' AND id NOT IN (SELECT id FROM model_pricing_sync_runs ORDER BY id DESC LIMIT 100)`)
+	if err != nil {
+		return nil, c, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, c, err
+	}
+	return run, c, nil
+}
+
+func (r *pricingSyncRepository) SaveRun(ctx context.Context, run *service.PricingSyncRun) error {
+	raw, err := json.Marshal(run)
+	if err != nil {
+		return err
+	}
+	result, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_runs SET result=$1,status=$2,finished_at=$3 WHERE id=$4 AND status='running' AND heartbeat_at >= NOW()-INTERVAL '2 minutes'`, raw, run.Status, run.FinishedAt, run.ID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return service.ErrPricingSyncConflict
+	}
+	return nil
+}
+
+func (r *pricingSyncRepository) Heartbeat(ctx context.Context, id int64) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_runs SET heartbeat_at=NOW() WHERE id=$1 AND status='running' AND heartbeat_at >= NOW()-INTERVAL '2 minutes'`, id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return service.ErrPricingSyncConflict
+	}
+	return nil
+}
+
+func scanPricingSyncRun(scanner interface{ Scan(...any) error }) (*service.PricingSyncRun, error) {
+	var run service.PricingSyncRun
+	var raw []byte
+	var status string
+	var finished *time.Time
+	var heartbeat time.Time
+	if err := scanner.Scan(&raw, &status, &finished, &heartbeat); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, &run); err != nil {
+		return nil, err
+	}
+	run.Status = status
+	run.FinishedAt = finished
+	run.HeartbeatAt = heartbeat
+	if status == "running" && time.Since(heartbeat) > 2*time.Minute {
+		run.Status = "interrupted"
+		run.Current = "执行中断，等待重试"
+	}
+	return &run, nil
+}
+
+func (r *pricingSyncRepository) GetRun(ctx context.Context, id int64) (*service.PricingSyncRun, error) {
+	run, err := scanPricingSyncRun(r.db.QueryRowContext(ctx, `SELECT result,status,finished_at,heartbeat_at FROM model_pricing_sync_runs WHERE id=$1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, infraerrors.NotFound("PRICING_SYNC_RUN_NOT_FOUND", "执行记录不存在")
+	}
+	return run, err
+}
+
+func (r *pricingSyncRepository) ListRuns(ctx context.Context) ([]service.PricingSyncRun, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT result-'details',status,finished_at,heartbeat_at FROM model_pricing_sync_runs ORDER BY id DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	runs := []service.PricingSyncRun{}
+	for rows.Next() {
+		run, err := scanPricingSyncRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, *run)
+	}
+	return runs, rows.Err()
+}
+
+func (r *pricingSyncRepository) RequestStop(ctx context.Context, id int64) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_runs SET cancel_requested=TRUE WHERE id=$1 AND status='running'`, id)
+	return err
+}
+
+func (r *pricingSyncRepository) ShouldStop(ctx context.Context, id, revision int64, preview bool) (bool, error) {
+	var stop bool
+	err := r.db.QueryRowContext(ctx, `SELECT r.cancel_requested OR r.status<>'running' OR r.heartbeat_at<NOW()-INTERVAL '2 minutes' OR c.revision<>$2 OR (NOT $3 AND NOT (c.config->>'enabled')::boolean) FROM model_pricing_sync_runs r CROSS JOIN model_pricing_sync_config c WHERE r.id=$1 AND c.id=1`, id, revision, preview).Scan(&stop)
+	return stop, err
+}
+
+func (r *pricingSyncRepository) Apply(ctx context.Context, plan service.PricingSyncApply) (int64, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	c, err := readPricingSyncConfig(ctx, tx, true)
+	if err != nil {
+		return 0, err
+	}
+	if !c.Enabled || c.Revision != plan.Revision {
+		return 0, service.ErrPricingSyncConflict
+	}
+	var allowed bool
+	err = tx.QueryRowContext(ctx, `SELECT status='running' AND NOT preview AND NOT cancel_requested AND heartbeat_at>=NOW()-INTERVAL '2 minutes' FROM model_pricing_sync_runs WHERE id=$1 FOR UPDATE`, plan.RunID).Scan(&allowed)
+	if err != nil {
+		return 0, err
+	}
+	if !allowed {
+		return 0, service.ErrPricingSyncConflict
+	}
+	id := plan.ChannelID
+	if id == 0 {
+		if !c.AutoCreate {
+			return 0, service.ErrPricingSyncConflict
+		}
+		name := plan.Name
+		err = tx.QueryRowContext(ctx, `INSERT INTO channels(name,description,status,billing_model_source,restrict_models) VALUES($1,'由模型与定价同步任务创建','active','channel_mapped',TRUE) RETURNING id`, name).Scan(&id)
+		if err != nil {
+			return 0, err
+		}
+		if err = setGroupIDsTx(ctx, tx, id, plan.GroupIDs); err != nil {
+			return 0, err
+		}
+	} else {
+		var updated time.Time
+		var status string
+		err = tx.QueryRowContext(ctx, `SELECT updated_at,status FROM channels WHERE id=$1 FOR UPDATE`, id).Scan(&updated, &status)
+		if err != nil {
+			return 0, err
+		}
+		if !updated.Equal(plan.ExpectedUpdatedAt) || status != service.StatusActive {
+			return 0, service.ErrPricingSyncConflict
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE channels SET restrict_models=TRUE,updated_at=NOW() WHERE id=$1`, id)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM groups WHERE id=ANY($1) AND status='active' AND deleted_at IS NULL FOR SHARE`, pq.Array(plan.GroupIDs))
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for rows.Next() {
+		var groupID int64
+		if err := rows.Scan(&groupID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if len(c.GroupIDs) > 0 {
+			inScope := false
+			for _, selected := range c.GroupIDs {
+				if selected == groupID {
+					inScope = true
+					break
+				}
+			}
+			if !inScope {
+				rows.Close()
+				return 0, service.ErrPricingSyncConflict
+			}
+		}
+		count++
+	}
+	scanErr := rows.Err()
+	rows.Close()
+	if scanErr != nil {
+		return 0, scanErr
+	}
+	if count != len(plan.GroupIDs) || count == 0 {
+		return 0, service.ErrPricingSyncConflict
+	}
+	var sameGroups bool
+	err = tx.QueryRowContext(ctx, `SELECT ARRAY(SELECT group_id FROM channel_groups WHERE channel_id=$1 ORDER BY group_id)=ARRAY(SELECT unnest($2::bigint[]) ORDER BY 1)`, id, pq.Array(plan.GroupIDs)).Scan(&sameGroups)
+	if err != nil {
+		return 0, err
+	}
+	if !sameGroups {
+		return 0, service.ErrPricingSyncConflict
+	}
+
+	if len(plan.Pricing) == 0 {
+		return 0, fmt.Errorf("cannot publish an empty model price list")
+	}
+	if err = replaceModelPricingTx(ctx, tx, id, plan.Pricing); err != nil {
+		return 0, err
+	}
+	for _, managed := range plan.ManagedModels {
+		_, err = tx.ExecContext(ctx, `INSERT INTO model_pricing_sync_managed_models(channel_id,platform,model,price_model,source,price_fingerprint,updated_at) VALUES($1,$2,$3,$4,$5,$6,NOW()) ON CONFLICT(channel_id,platform,model) DO UPDATE SET price_model=EXCLUDED.price_model,source=EXCLUDED.source,price_fingerprint=EXCLUDED.price_fingerprint,updated_at=NOW()`, id, managed.Platform, managed.Model, managed.PriceModel, managed.Source, managed.Fingerprint)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func (r *pricingSyncRepository) ManagedModels(ctx context.Context, channelID int64) (map[string]service.PricingSyncManagedModel, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT platform,model,price_model,source,price_fingerprint FROM model_pricing_sync_managed_models WHERE channel_id=$1`, channelID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	result := map[string]service.PricingSyncManagedModel{}
+	for rows.Next() {
+		var model service.PricingSyncManagedModel
+		if err := rows.Scan(&model.Platform, &model.Model, &model.PriceModel, &model.Source, &model.Fingerprint); err != nil {
+			return nil, err
+		}
+		result[model.Platform+"\x00"+model.Model] = model
+	}
+	return result, rows.Err()
+}
+
+func (r *pricingSyncRepository) GetAccountSnapshot(ctx context.Context, id int64, identity string) (*service.PricingSyncAccountSnapshot, error) {
+	snapshot := &service.PricingSyncAccountSnapshot{AccountID: id, Identity: identity}
+	var raw []byte
+	err := r.db.QueryRowContext(ctx, `SELECT models,synced_at FROM model_pricing_sync_account_snapshots WHERE account_id=$1 AND identity_hash=$2`, id, identity).Scan(&raw, &snapshot.SyncedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(raw, &snapshot.Models); err != nil {
+		return nil, err
+	}
+	return snapshot, nil
+}
+
+func (r *pricingSyncRepository) SaveAccountSnapshot(ctx context.Context, snapshot service.PricingSyncAccountSnapshot) error {
+	raw, err := json.Marshal(snapshot.Models)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `INSERT INTO model_pricing_sync_account_snapshots(account_id,identity_hash,models,synced_at) VALUES($1,$2,$3,$4) ON CONFLICT(account_id) DO UPDATE SET identity_hash=EXCLUDED.identity_hash,models=EXCLUDED.models,synced_at=EXCLUDED.synced_at`, snapshot.AccountID, snapshot.Identity, raw, snapshot.SyncedAt)
+	return err
+}
