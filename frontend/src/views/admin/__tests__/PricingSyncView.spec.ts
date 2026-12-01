@@ -247,6 +247,36 @@ describe('PricingSyncView', () => {
     wrapper.unmount()
   })
 
+  it('keeps the selected tab while automatic and manual refreshes update run data', async () => {
+    vi.useFakeTimers()
+    mocks.listRuns.mockResolvedValue([run('running')])
+    mocks.getRun.mockResolvedValue(run('running'))
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      for (const section of ['matching', 'accounts', 'changes', 'settings', 'history']) {
+        await wrapper.get(`[data-testid="section-${section}"]`).trigger('click')
+        const calls = mocks.getRun.mock.calls.length
+        await vi.advanceTimersByTimeAsync(8000)
+        await flushPromises()
+        expect(mocks.getRun.mock.calls.length).toBeGreaterThan(calls)
+        expect(wrapper.get(`#sync-${section}`).isVisible()).toBe(true)
+        expect(wrapper.get(`#sync-tab-${section}`).attributes('aria-selected')).toBe('true')
+        await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+        expect(wrapper.get(`#sync-${section}`).isVisible()).toBe(true)
+      }
+      await wrapper.get('[data-testid="section-settings"]').trigger('click')
+      await wrapper.get('[data-testid="sync-enabled"]').setValue(true)
+      await button(wrapper, 'save').trigger('click'); await flushPromises()
+      expect(wrapper.get('#sync-settings').isVisible()).toBe(true)
+      await button(wrapper, 'stop').trigger('click'); await flushPromises()
+      expect(wrapper.get('#sync-settings').isVisible()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('separates functional tabs and preserves filters and unsaved settings across switches', async () => {
     mocks.listRuns.mockResolvedValue([run()])
     const wrapper = mountView(); await flushPromises()
