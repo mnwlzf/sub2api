@@ -1,11 +1,11 @@
 <template>
   <AppLayout>
-    <div class="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
+    <div class="sync-workspace mx-auto max-w-[1600px] space-y-5">
       <section class="sync-card sync-hero">
         <div class="flex flex-wrap items-start justify-between gap-4">
           <div>
             <p v-show="activeSection === 'execution'" class="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-blue-600 dark:text-blue-300">{{ t('admin.pricingSync.overview') }}</p>
-            <div class="flex items-center gap-3">
+            <div class="flex flex-wrap items-center gap-3">
               <h1 class="text-2xl font-bold tracking-tight sm:text-3xl">{{ t('admin.pricingSync.title') }}</h1>
               <span class="sync-badge" :class="savedConfig.enabled ? 'sync-good' : 'sync-muted'">{{ t(`admin.pricingSync.${savedConfig.enabled ? 'enabled' : 'disabled'}`) }}</span>
             </div>
@@ -18,20 +18,19 @@
             <button class="sync-action sync-action-neutral" :disabled="busy || refreshing" :aria-busy="refreshing" @click="refreshManually"><Icon name="refresh" size="sm" aria-hidden="true" :class="{ 'animate-spin': refreshing }" />{{ t(`admin.pricingSync.${refreshing ? 'refreshing' : 'refresh'}`) }}</button>
           </div>
         </div>
-        <details v-show="activeSection === 'execution'" class="mt-5 rounded-xl border border-blue-100 bg-blue-50/50 px-4 py-3 text-sm text-blue-800 dark:border-blue-900/50 dark:bg-blue-950/20 dark:text-blue-200"><summary class="cursor-pointer font-medium">{{ t('admin.pricingSync.source') }} · {{ t('admin.pricingSync.savedScope') }}</summary><p class="mt-2 max-w-5xl leading-6 opacity-80">{{ t('admin.pricingSync.sourceNote') }}</p></details>
+        <p v-if="dirty || !savedConfig.enabled" class="mt-3 text-xs text-gray-500" role="status">{{ t(dirty ? 'admin.pricingSync.redesign.actionBlockedDirty' : 'admin.pricingSync.redesign.actionBlockedDisabled') }}</p>
+        <div class="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-gray-100 pt-3 text-xs text-gray-500 dark:border-gray-800"><span>{{ t('admin.pricingSync.scope') }} · <strong class="font-medium text-gray-700 dark:text-gray-200">{{ savedConfig.group_ids.length ? t('admin.pricingSync.redesign.selectedCount', { count: savedConfig.group_ids.length }) : t('admin.pricingSync.allGroups') }}</strong></span><span>{{ t('admin.pricingSync.platformScope') }} · <strong class="font-medium text-gray-700 dark:text-gray-200">{{ savedConfig.platforms.length ? savedConfig.platforms.map(platformLabel).join(' / ') : t('admin.pricingSync.allPlatforms') }}</strong></span><span>{{ t('admin.pricingSync.nextRun') }} · {{ savedConfig.enabled ? formatTime(savedConfig.next_run_at) : t('admin.pricingSync.notScheduled') }}</span><button class="ml-auto font-semibold text-blue-600 hover:underline dark:text-blue-300" @click="activeSection = 'settings'">{{ t('admin.pricingSync.settings') }} →</button></div>
         <p v-if="error" role="alert" class="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{{ error }}</p>
         <div v-if="dirty" class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" role="status"><p>{{ t('admin.pricingSync.unsaved') }}</p><button class="font-semibold underline underline-offset-4" :disabled="busy" @click="hydrate(savedConfig)">{{ t('admin.pricingSync.discard') }}</button></div>
-        <div v-show="activeSection === 'execution'" class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div class="sync-stat"><span>{{ t('admin.pricingSync.nextRun') }}</span><strong>{{ savedConfig.enabled ? formatTime(savedConfig.next_run_at) : t('admin.pricingSync.notScheduled') }}</strong></div>
-          <div class="sync-stat"><span>{{ t('admin.pricingSync.lastResult') }}</span><strong>{{ activeRun ? statusText(activeRun.status) : t('admin.pricingSync.noRuns') }}</strong></div>
-          <div class="sync-stat"><span>{{ t('admin.pricingSync.catalog') }}</span><strong>{{ activeRun?.catalog?.model_count ?? '—' }} {{ t('admin.pricingSync.models') }}</strong></div>
-          <div class="sync-stat"><span>{{ t('admin.pricingSync.catalogTime') }}</span><strong>{{ formatTime(String(activeRun?.catalog?.last_updated ?? '')) }}</strong></div>
-        </div>
       </section>
 
-      <nav class="sticky top-16 z-20 grid grid-cols-3 gap-1 rounded-2xl border border-gray-200 bg-white/95 p-1.5 shadow-sm backdrop-blur dark:border-gray-700 dark:bg-gray-900/95 sm:grid-cols-6" role="tablist" :aria-label="t('admin.pricingSync.sectionNavigation')">
-        <button v-for="section in sections" :id="`sync-tab-${section}`" :key="section" type="button" role="tab" :aria-selected="activeSection === section" :aria-controls="`sync-${section}`" :tabindex="activeSection === section ? 0 : -1" :data-testid="`section-${section}`" class="rounded-xl px-2 py-3 text-xs font-semibold transition sm:text-sm" :class="activeSection === section ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'" @click="activeSection = section" @keydown="navigateSection($event, section)">{{ t(`admin.pricingSync.workspace.${section}`) }}<span v-if="section === 'settings' && dirty" class="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" /></button>
+      <div class="sync-body">
+      <nav class="sync-navigation" role="tablist" :aria-label="t('admin.pricingSync.sectionNavigation')">
+        <p class="hidden px-3 pb-2 pt-1 text-[10px] font-semibold uppercase tracking-widest text-gray-400 xl:block">{{ t('admin.pricingSync.redesign.workspace') }}</p>
+        <button v-for="section in sections" :id="`sync-tab-${section}`" :key="section" type="button" role="tab" :aria-selected="activeSection === section" :aria-controls="`sync-${section}`" :tabindex="activeSection === section ? 0 : -1" :data-testid="`section-${section}`" class="sync-nav-item" :class="activeSection === section ? 'sync-nav-active' : ''" @click="activeSection = section" @keydown="navigateSection($event, section)"><span class="flex items-center gap-2"><Icon :name="sectionIcons[section]" size="sm" aria-hidden="true" /><span>{{ t(`admin.pricingSync.workspace.${section}`) }}</span></span><span v-if="section === 'settings' && dirty" class="inline-block h-1.5 w-1.5 rounded-full bg-amber-400" /><span v-else-if="section === 'execution' && isRunning" class="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" /></button>
+        <div class="mt-5 hidden rounded-xl bg-gray-50 p-3 text-xs leading-5 text-gray-500 dark:bg-gray-800/70 xl:block"><p class="mb-1 font-semibold text-gray-700 dark:text-gray-200">{{ t('admin.pricingSync.redesign.tipTitle') }}</p>{{ t('admin.pricingSync.redesign.tip') }}</div>
       </nav>
+      <div class="min-w-0 space-y-4">
       <div v-if="selectedRun && !['execution', 'settings', 'history'].includes(activeSection)" class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-gray-100 px-4 py-3 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-300"><span>{{ t('admin.pricingSync.audit.context') }} #{{ selectedRun.id }} · {{ formatTime(selectedRun.started_at) }} · {{ statusText(selectedRun.status) }}{{ selectedRun.preview ? ` · ${t('admin.pricingSync.previewLabel')}` : '' }}</span><button class="font-semibold text-blue-600 hover:underline dark:text-blue-300" @click="activeSection = 'execution'">{{ t('admin.pricingSync.workspace.execution') }} →</button></div>
       <section id="sync-settings" v-show="activeSection === 'settings'" role="tabpanel" aria-labelledby="sync-tab-settings" class="sync-card sync-settings scroll-mt-36">
         <div class="flex items-start justify-between gap-3">
@@ -40,21 +39,18 @@
         </div>
         <div class="mt-5 flex flex-wrap gap-2 border-b border-gray-100 pb-3 dark:border-gray-800" role="tablist" :aria-label="t('admin.pricingSync.settings')"><button v-for="part in settingSections" :id="`setting-tab-${part}`" :key="part" role="tab" :aria-selected="settingSection === part" :aria-controls="`setting-panel-${part}`" :tabindex="settingSection === part ? 0 : -1" class="rounded-lg px-3 py-2 text-sm font-medium" :class="settingSection === part ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300' : 'text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800'" @click="settingSection = part" @keydown="navigateSettings($event, part)">{{ t(`admin.pricingSync.workspace.${part}`) }}</button></div>
         <div id="setting-panel-general" v-show="settingSection === 'general'" role="tabpanel" aria-labelledby="setting-tab-general">
-        <div class="mt-5 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+        <div class="mt-5 grid gap-5 md:grid-cols-2">
           <label class="flex items-center justify-between gap-4 rounded-xl border border-gray-200 p-4 dark:border-gray-700"><span><span class="block font-medium">{{ t('admin.pricingSync.enableLabel') }}</span><span class="mt-1 block text-xs text-gray-500">{{ t('admin.pricingSync.enableHint') }}</span></span><input v-model="form.enabled" data-testid="sync-enabled" type="checkbox" class="h-5 w-5 accent-blue-600" /></label>
           <label class="space-y-2"><span class="block text-sm font-medium">{{ t('admin.pricingSync.interval') }}</span><div class="flex gap-2"><input v-model.number="intervalValue" aria-label="Interval" type="number" min="1" class="input w-28" /><select v-model="intervalUnit" aria-label="Interval unit" class="input flex-1"><option value="minutes">{{ t('admin.pricingSync.minutes') }}</option><option value="hours">{{ t('admin.pricingSync.hours') }}</option><option value="days">{{ t('admin.pricingSync.days') }}</option></select></div></label>
           <label class="space-y-2"><span class="block text-sm font-medium">{{ t('admin.pricingSync.scope') }}</span><select v-model="scope" data-testid="sync-group-scope" class="input w-full"><option value="all">{{ t('admin.pricingSync.allGroups') }}</option><option value="selected">{{ t('admin.pricingSync.selectedGroups') }}</option></select></label>
           <label class="space-y-2"><span class="block text-sm font-medium">{{ t('admin.pricingSync.platformScope') }}</span><select v-model="platformScope" data-testid="sync-platform-scope" class="input w-full"><option value="all">{{ t('admin.pricingSync.allPlatforms') }}</option><option v-if="form.platforms.length > 1" value="custom">{{ form.platforms.map(platformLabel).join(' / ') }}</option><option v-for="platform in availablePlatforms" :key="platform" :value="platform">{{ platformLabel(platform) }}</option></select></label>
           <div class="space-y-3"><label class="flex items-center gap-2 text-sm"><input v-model="form.auto_create" type="checkbox" class="h-4 w-4 accent-blue-600" />{{ t('admin.pricingSync.autoCreate') }}</label><label class="flex items-center gap-2 text-sm"><input v-model="form.update_existing" type="checkbox" class="h-4 w-4 accent-blue-600" />{{ t('admin.pricingSync.updateManaged') }}</label></div>
         </div>
-        <div v-if="scope === 'selected'" class="mt-4 flex flex-wrap gap-2"><button v-for="group in filteredGroups" :key="group.id" class="rounded-full border px-3 py-1 text-sm" :aria-pressed="form.group_ids.includes(group.id)" :class="form.group_ids.includes(group.id) ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-200' : 'border-gray-300 dark:border-gray-700'" @click="toggleGroup(group.id)">{{ group.name }}</button></div>
+        <div v-if="scope === 'selected'" class="mt-4 rounded-xl border border-gray-200 p-4 dark:border-gray-700"><div class="mb-3 flex flex-wrap items-center justify-between gap-3"><input v-model="groupSearch" class="input w-full sm:w-64" :aria-label="t('admin.pricingSync.redesign.groupSearch')" :placeholder="t('admin.pricingSync.redesign.groupSearch')" /><span class="text-xs font-medium text-gray-500">{{ t('admin.pricingSync.redesign.selectedCount', { count: form.group_ids.length }) }}</span></div><div class="flex max-h-48 flex-wrap gap-2 overflow-y-auto"><button v-for="group in searchedGroups" :key="group.id" class="rounded-lg border px-3 py-2 text-sm" :aria-pressed="form.group_ids.includes(group.id)" :class="form.group_ids.includes(group.id) ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-200' : 'border-gray-200 hover:border-gray-400 dark:border-gray-700'" @click="toggleGroup(group.id)">{{ group.name }}</button><p v-if="!searchedGroups.length" class="p-3 text-xs text-gray-500">{{ t('admin.pricingSync.noDetails') }}</p></div></div>
         <p class="mt-3 text-xs leading-5 text-gray-500">{{ t('admin.pricingSync.scopeSafety') }}</p>
         </div>
         <div id="setting-panel-calculation" v-show="settingSection === 'calculation'" role="tabpanel" aria-labelledby="setting-tab-calculation" class="mt-5 space-y-4">
-          <div class="grid gap-4 md:grid-cols-2">
-            <article v-for="part in ['exchange', 'peak', 'overwrite', 'frequency']" :key="part" class="rounded-xl border border-gray-200 p-4 dark:border-gray-700"><h3 class="text-sm font-semibold">{{ t(`admin.pricingSync.policy.${part}Title`) }}</h3><p class="mt-2 text-sm leading-6 text-gray-500">{{ t(`admin.pricingSync.policy.${part}Hint`) }}</p></article>
-          </div>
-          <p class="rounded-xl bg-blue-50 p-4 text-sm leading-6 text-blue-800 dark:bg-blue-950/30 dark:text-blue-200">{{ t('admin.pricingSync.policy.priorityHint') }}</p>
+          <PricingSyncPolicyPanel />
         </div>
         <div id="setting-panel-protection" v-show="settingSection === 'protection'" role="tabpanel" aria-labelledby="setting-tab-protection" class="space-y-4">
             <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-gray-200 p-4 dark:border-gray-700"><input v-model="form.probe_enabled" data-testid="probe-enabled" type="checkbox" class="mt-1 h-4 w-4 accent-blue-600" /><span><span class="block text-sm font-semibold">{{ t('admin.pricingSync.probeTitle') }}</span><span class="mt-1 block text-xs leading-6 text-gray-500">{{ t('admin.pricingSync.probeHint') }}</span></span></label>
@@ -70,7 +66,7 @@
           </div>
           <PricingSyncAISettings v-model="form" />
         </div>
-        <p class="mt-4 text-xs leading-6 text-gray-500">{{ t('admin.pricingSync.safetyHint') }}</p><div v-if="dirty" class="sticky bottom-4 z-10 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-white/95 p-3 shadow-lg backdrop-blur dark:border-blue-800 dark:bg-gray-900/95"><p class="text-xs text-gray-500">{{ t('admin.pricingSync.unsaved') }}</p><button class="sync-action sync-action-primary" :disabled="busy" @click="saveSettings"><Icon :name="pendingAction === 'save' ? 'refresh' : 'check'" size="sm" :class="{ 'animate-spin': pendingAction === 'save' }" />{{ t('admin.pricingSync.saveSettings') }}</button></div>
+        <details class="mt-5 border-t border-gray-100 pt-4 text-xs dark:border-gray-800"><summary class="cursor-pointer font-medium text-gray-500">{{ t('admin.pricingSync.redesign.billingPriority') }}</summary><p class="mt-2 leading-6 text-gray-500">{{ t('admin.pricingSync.safetyHint') }}</p><p class="mt-2 leading-6 text-gray-500">{{ t('admin.pricingSync.sourceNote') }}</p></details>
       </section>
 
       <section id="sync-execution" v-show="activeSection === 'execution'" role="tabpanel" aria-labelledby="sync-tab-execution" class="sync-card scroll-mt-36">
@@ -122,6 +118,8 @@
       </section>
 
       <section id="sync-history" v-show="activeSection === 'history'" role="tabpanel" aria-labelledby="sync-tab-history" class="sync-card scroll-mt-36"><h2 class="text-lg font-bold">{{ t('admin.pricingSync.history') }}</h2><p class="mt-1 text-xs text-gray-500">{{ t('admin.pricingSync.historyHint') }}</p><form class="mt-4 flex flex-wrap items-center gap-2" @submit.prevent="historyRunID && selectRun(historyRunID)"><input v-model.number="historyRunID" type="number" min="1" step="1" class="input w-48" :placeholder="t('admin.pricingSync.audit.lookupHint')" :aria-label="t('admin.pricingSync.audit.lookupHint')" /><button type="submit" class="sync-action sync-action-neutral" :disabled="!historyRunID || !Number.isInteger(historyRunID) || historyRunID < 1">{{ t('admin.pricingSync.audit.lookup') }}</button></form><div class="mt-4 overflow-auto"><table class="w-full text-left text-sm"><thead class="text-xs text-gray-500"><tr><th class="p-3">{{ t('admin.pricingSync.time') }}</th><th class="p-3">{{ t('admin.pricingSync.trigger') }}</th><th class="p-3">{{ t('admin.pricingSync.result') }}</th><th class="p-3">{{ t('admin.pricingSync.changes') }}</th><th class="p-3">{{ t('admin.pricingSync.actions') }}</th></tr></thead><tbody class="divide-y divide-gray-100 dark:divide-gray-800"><tr v-for="run in runs" :key="run.id" :class="run.id === selectedRun?.id ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''"><td class="p-3 whitespace-nowrap">#{{ run.id }} · {{ formatTime(run.started_at) }}<span class="mt-1 block text-xs text-gray-500">{{ elapsed(run) }}</span></td><td class="p-3">{{ t(`admin.pricingSync.triggers.${run.trigger}`) }}</td><td class="p-3"><span class="sync-badge whitespace-nowrap" :class="badgeClass(run.status)">{{ statusText(run.status) }}</span></td><td class="p-3">+{{ run.added }} / ↻{{ run.updated }} · {{ t('admin.pricingSync.summaryWarnings', { count: run.warnings }) }}</td><td class="p-3"><button class="text-blue-600 hover:underline dark:text-blue-300" @click="selectRun(run.id)">{{ t('admin.pricingSync.view') }}</button><button v-if="run.status !== 'running' && run.warnings > 0 && savedConfig.enabled" class="ml-3 text-blue-600 hover:underline dark:text-blue-300" :disabled="busy || isRunning || dirty" @click="launch(false)">{{ t('admin.pricingSync.resync') }}</button></td></tr><tr v-if="!runs.length"><td colspan="5" class="p-8 text-center text-gray-500">{{ t('admin.pricingSync.noRuns') }}</td></tr></tbody></table></div></section>
+      </div>
+      </div>
     </div>
     <PricingSyncMatchDialog :audit="visibleAudit" :model="auditSelection?.model || ''" :context="auditSelection?.context || ''" :run-id="auditSelection?.runID" :outcome="auditSelection?.outcome || ''" @close="auditSelection = null" />
   </AppLayout>
@@ -133,6 +131,7 @@ import { useI18n } from 'vue-i18n'
 import { GROUP_PLATFORM_OPTIONS } from '@/constants/platforms'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import PricingSyncMatchWorkspace from '@/components/admin/pricing-sync/PricingSyncMatchWorkspace.vue'
+import PricingSyncPolicyPanel from '@/components/admin/pricing-sync/PricingSyncPolicyPanel.vue'
 import PricingSyncAISettings from '@/components/admin/pricing-sync/PricingSyncAISettings.vue'
 import PricingSyncMatchDialog from '@/components/admin/pricing-sync/PricingSyncMatchDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -145,13 +144,14 @@ import { pricingSyncAPI, type PricingSyncConfig, type PricingSyncRun, type Prici
 const { t } = useI18n()
 const appStore = useAppStore()
 const sections = ['execution', 'accounts', 'matching', 'changes', 'settings', 'history'] as const
+const sectionIcons = { execution: 'play', accounts: 'users', matching: 'search', changes: 'refresh', settings: 'cog', history: 'clock' } as const
 const activeSection = ref<(typeof sections)[number]>('execution')
 const settingSections = ['general', 'ai', 'calculation', 'protection'] as const
 const settingSection = ref<(typeof settingSections)[number]>('general')
 function moveTab(event: KeyboardEvent, values: readonly string[], current: string, select: (value: string) => void, prefix: string) {
   const index = values.indexOf(current); let next = index
-  if (event.key === 'ArrowRight') next = (index + 1) % values.length
-  else if (event.key === 'ArrowLeft') next = (index + values.length - 1) % values.length
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % values.length
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index + values.length - 1) % values.length
   else if (event.key === 'Home') next = 0
   else if (event.key === 'End') next = values.length - 1
   else return
@@ -165,6 +165,7 @@ const form = ref<PricingSyncConfig>({ ...defaults })
 const intervalValue = ref(6)
 const intervalUnit = ref('hours')
 const scope = ref('all')
+const groupSearch = ref('')
 const platformScope = ref('all')
 const lockedText = ref('')
 const directoryGroups = ref<{ id: number; name: string; platform?: string; status?: string }[]>([])
@@ -182,9 +183,9 @@ let directoryController: AbortController | undefined
 let directoryTimer: ReturnType<typeof setTimeout> | undefined
 const availablePlatforms = computed(() => [...new Set([...groups.value.map(group => group.platform || 'anthropic'), ...form.value.platforms])].sort())
 const filteredGroups = computed(() => groups.value.filter(group => platformScope.value === 'all' || (platformScope.value === 'custom' ? form.value.platforms.includes(group.platform || 'anthropic') : (group.platform || 'anthropic') === platformScope.value)))
+const searchedGroups = computed(() => filteredGroups.value.filter(group => `${group.name} ${group.id}`.toLowerCase().includes(groupSearch.value.trim().toLowerCase())))
 const runs = ref<PricingSyncRun[]>([])
 const selectedRun = ref<PricingSyncRun | null>(null)
-const activeRun = computed(() => runs.value[0])
 const runningRun = computed(() => runs.value.find(run => run.status === 'running'))
 const isRunning = computed(() => Boolean(runningRun.value))
 const completedSteps = computed(() => selectedRun.value?.steps.filter(step => step.status === 'success').length ?? 0)
@@ -335,6 +336,11 @@ onUnmounted(() => { disposed = true; directoryController?.abort(); if (directory
 </script>
 
 <style scoped>
+.sync-body { @apply grid items-start gap-5 xl:grid-cols-[184px_minmax(0,1fr)]; }
+.sync-navigation { @apply grid grid-cols-3 gap-1 rounded-2xl border border-gray-200 bg-white/95 p-2 shadow-sm backdrop-blur dark:border-gray-700 dark:bg-gray-900/95 sm:grid-cols-6 xl:sticky xl:top-20 xl:z-20 xl:grid-cols-1; }
+.sync-nav-item { @apply flex min-h-11 items-center justify-center gap-2 rounded-xl px-2 py-2.5 text-xs font-medium text-gray-500 transition hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-gray-800 xl:justify-between xl:px-3; }
+.sync-nav-item > span:first-child { @apply flex-col sm:flex-row; }
+.sync-nav-active { @apply bg-blue-50 font-semibold text-blue-700 hover:bg-blue-50 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/40; }
 .sync-card { @apply rounded-2xl border border-gray-200 bg-white p-5 text-gray-900 shadow-sm dark:border-gray-800 dark:bg-gray-900 dark:text-gray-100 sm:p-6; }
 .sync-action { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors; }
 .sync-action-primary { @apply border-blue-600 bg-blue-600 text-white hover:border-blue-700 hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-500 dark:hover:bg-blue-600; }
@@ -343,8 +349,8 @@ onUnmounted(() => { disposed = true; directoryController?.abort(); if (directory
 .sync-action-neutral { @apply border-gray-200 bg-white text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800; }
 .sync-hero { @apply relative overflow-hidden border-blue-100 bg-gradient-to-br from-blue-50/70 via-white to-white dark:border-gray-800 dark:from-blue-950/25 dark:via-gray-900 dark:to-gray-900; }
 .sync-hero::before { content: ''; @apply absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-blue-500 via-indigo-400 to-cyan-400; }
-.sync-settings { @apply border-t-4 border-t-gray-300 dark:border-t-gray-600; }
-.sync-settings > div:nth-child(2) > label, .sync-settings > div:nth-child(2) > div { @apply rounded-xl border border-gray-100 bg-gray-50/70 p-4 dark:border-gray-800 dark:bg-gray-800/40; }
+.sync-settings > div:first-child { @apply sticky top-16 z-10 border-b border-gray-100 bg-white/95 pb-4 pt-2 backdrop-blur dark:border-gray-800 dark:bg-gray-900/95; }
+#setting-panel-general > div:first-child > label, #setting-panel-general > div:first-child > div { @apply rounded-xl border border-gray-100 bg-gray-50/70 p-4 dark:border-gray-800 dark:bg-gray-800/40; }
 .sync-card button { @apply transition duration-150 disabled:cursor-not-allowed disabled:opacity-50; }
 .sync-card button:focus-visible, .sync-card summary:focus-visible { @apply outline-none ring-2 ring-blue-500 ring-offset-2 dark:ring-offset-gray-900; }
 .sync-card summary::marker { color: #64748b; }

@@ -1,10 +1,8 @@
 <template>
   <div class="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-dark-600 dark:bg-dark-800">
-    <!-- Collapsed summary header (clickable) -->
-    <div
-      class="flex cursor-pointer select-none items-center gap-2"
-      @click="collapsed = !collapsed"
-    >
+    <!-- Compact card header: pricing content and actions have separate hit targets. -->
+    <div class="flex items-center gap-2">
+      <button type="button" class="flex min-w-0 flex-1 select-none items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
       <Icon
         :name="collapsed ? 'chevronRight' : 'chevronDown'"
         size="sm"
@@ -47,23 +45,29 @@
       </div>
 
       <!-- Expanded: show the label "Pricing Entry" or similar -->
-      <div v-else class="flex-1 text-xs font-medium text-gray-500 dark:text-gray-400">
-        {{ t('admin.channels.form.pricingEntry') }}
+      <div v-else class="min-w-0 flex-1 text-xs font-medium text-gray-500 dark:text-gray-400">
+        <span class="block">{{ t('admin.channels.form.pricingEntry') }}</span>
+        <span class="mt-0.5 block truncate font-normal text-gray-400">{{ entry.models.join(' · ') || t('admin.channels.form.noModels') }}</span>
       </div>
+      </button>
 
       <!-- Remove button (always visible, stop propagation) -->
       <button
         type="button"
         @click.stop="emit('remove')"
-        class="flex-shrink-0 rounded p-1 text-gray-400 hover:text-red-500"
+        :aria-label="t('admin.pricingSync.redesign.removeCard')"
+        class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-950/30"
       >
         <Icon name="trash" size="sm" />
       </button>
     </div>
 
-    <div v-if="enableAutoPricing" class="mt-3 flex items-start justify-between gap-4 rounded-xl border p-3" :class="entry.allow_auto_pricing ? 'border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950/30' : 'border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900'">
-      <div><p class="text-xs font-semibold">{{ t('admin.pricingSync.overwrite.title') }}</p><p class="mt-1 text-xs leading-5 text-gray-500">{{ t(entry.allow_auto_pricing ? 'admin.pricingSync.overwrite.allowedHint' : 'admin.pricingSync.overwrite.protectedHint') }}</p></div>
-      <button type="button" role="switch" :aria-checked="!!entry.allow_auto_pricing" :aria-label="t('admin.pricingSync.overwrite.title')" data-testid="allow-auto-pricing" class="shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600" :class="entry.allow_auto_pricing ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300'" @click="emit('update', { ...entry, allow_auto_pricing: !entry.allow_auto_pricing })">{{ t(entry.allow_auto_pricing ? 'admin.pricingSync.overwrite.allowed' : 'admin.pricingSync.overwrite.protected') }}</button>
+    <div v-if="enableAutoPricing" class="mt-3 rounded-xl border px-3 py-3 sm:px-4" :class="entry.allow_auto_pricing ? 'border-blue-200 bg-blue-50/70 dark:border-blue-900 dark:bg-blue-950/30' : 'border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900'">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex min-w-0 items-center gap-3"><span v-if="!collapsed" class="grid h-9 w-9 shrink-0 place-items-center rounded-xl" :class="entry.allow_auto_pricing ? 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200' : 'bg-gray-100 text-gray-500 dark:bg-gray-800'"><Icon name="refresh" size="sm" aria-hidden="true" /></span><div class="min-w-0"><p class="text-xs font-semibold">{{ t('admin.pricingSync.overwrite.title') }}<span v-if="collapsed" class="ml-2 font-normal text-gray-500">{{ t(entry.allow_auto_pricing ? 'admin.pricingSync.overwrite.allowed' : 'admin.pricingSync.overwrite.protected') }}</span></p><p v-if="!collapsed" class="mt-0.5 text-xs leading-5 text-gray-500">{{ t(entry.allow_auto_pricing ? 'admin.pricingSync.overwrite.allowedHint' : 'admin.pricingSync.overwrite.protectedHint') }}</p></div></div>
+        <button type="button" role="switch" :aria-checked="!!entry.allow_auto_pricing" :aria-label="t('admin.pricingSync.overwrite.title')" data-testid="allow-auto-pricing" class="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-900" :class="entry.allow_auto_pricing ? 'bg-blue-600' : 'bg-gray-300 dark:bg-gray-600'" @click="emit('update', { ...entry, allow_auto_pricing: !entry.allow_auto_pricing })"><span class="sr-only">{{ t(entry.allow_auto_pricing ? 'admin.pricingSync.overwrite.allowed' : 'admin.pricingSync.overwrite.protected') }}</span><span class="inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform" :class="entry.allow_auto_pricing ? 'translate-x-6' : 'translate-x-1'" /></button>
+      </div>
+      <div v-if="!collapsed" class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-[11px]" :class="entry.allow_auto_pricing ? 'border-blue-200/70 text-blue-800 dark:border-blue-800/70 dark:text-blue-200' : 'border-gray-100 text-gray-500 dark:border-gray-800'"><span class="inline-flex items-center gap-1.5"><span class="h-1.5 w-1.5 rounded-full" :class="entry.allow_auto_pricing ? 'bg-blue-500' : 'bg-gray-400'"></span>{{ t(entry.allow_auto_pricing ? 'admin.pricingSync.overwrite.allowed' : 'admin.pricingSync.overwrite.protected') }}</span><span>{{ t('admin.pricingSync.overwrite.cardScope') }}</span></div>
     </div>
 
     <!-- Expandable content with transition -->

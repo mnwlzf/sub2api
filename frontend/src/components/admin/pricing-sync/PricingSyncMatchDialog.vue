@@ -1,11 +1,13 @@
 <template>
   <BaseDialog :show="!!audit" :title="t('admin.pricingSync.audit.title')" width="extra-wide" @close="$emit('close')">
-    <div v-if="audit" class="space-y-5 text-sm" aria-live="polite">
+    <div v-if="audit" class="space-y-4 text-sm">
       <div class="flex flex-wrap items-start justify-between gap-3 rounded-xl bg-gray-50 p-4 dark:bg-gray-800">
         <div><p class="text-xs text-gray-500">{{ t('admin.pricingSync.audit.context') }} #{{ runId }}</p><p class="mt-2 break-all font-mono font-semibold">{{ model }} <span class="text-gray-400">→</span> {{ audit.reference_model || '—' }}</p><p class="mt-2 text-xs text-gray-500">{{ context }}</p></div>
         <span class="rounded-full px-3 py-1 text-xs font-semibold" :class="audit.status === 'matched' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200'">{{ t(`admin.pricingSync.audit.${audit.method}`) }} · {{ t(audit.status === 'matched' || audit.status === 'unmatched' ? `admin.pricingSync.audit.${audit.status}` : `admin.pricingSync.status.${audit.status}`) }}</span>
       </div>
-      <div class="sticky top-0 z-10 grid grid-cols-3 gap-1 sm:grid-cols-5 rounded-xl bg-gray-100 p-1 dark:bg-gray-800" role="tablist" :aria-label="t('admin.pricingSync.evidence.detailTabs')"><button v-for="tab in tabs" :id="`audit-tab-${tab}`" :key="tab" role="tab" :aria-selected="activeTab === tab" :aria-controls="`audit-panel-${tab}`" :tabindex="activeTab === tab ? 0 : -1" :data-testid="`audit-tab-${tab}`" class="rounded-lg px-2 py-2.5 text-xs font-semibold sm:text-sm" :class="activeTab === tab ? 'bg-white text-indigo-700 shadow-sm dark:bg-gray-900 dark:text-indigo-300' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'" @click="activeTab = tab" @keydown="navigate($event, tab)">{{ t(`admin.pricingSync.evidence.${tab}`) }}</button></div>
+      <div class="grid gap-4 md:grid-cols-[156px_minmax(0,1fr)]">
+      <div class="flex flex-wrap content-start gap-1 rounded-xl bg-gray-50 p-2 dark:bg-gray-800/60 md:flex-col" role="tablist" :aria-label="t('admin.pricingSync.evidence.detailTabs')"><button v-for="tab in tabs" :id="`audit-tab-${tab}`" :key="tab" role="tab" :aria-selected="activeTab === tab" :aria-controls="`audit-panel-${tab}`" :tabindex="activeTab === tab ? 0 : -1" :data-testid="`audit-tab-${tab}`" class="flex items-center justify-between gap-2 rounded-lg px-3 py-3 text-left text-xs font-semibold" :class="activeTab === tab ? 'bg-white text-indigo-700 shadow-sm dark:bg-gray-900 dark:text-indigo-300' : 'text-gray-500 hover:bg-white/60 hover:text-gray-800 dark:hover:bg-gray-900/60 dark:hover:text-gray-200'" @click="activeTab = tab" @keydown="navigate($event, tab)"><span>{{ t(`admin.pricingSync.evidence.${tab}`) }}</span><span v-if="tab === 'attempts'" class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] tabular-nums text-gray-500 dark:bg-gray-700">{{ audit.attempts?.length ?? 0 }}</span><span v-if="tab === 'candidates'" class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] tabular-nums text-gray-500 dark:bg-gray-700">{{ audit.candidates?.length ?? 0 }}</span></button><p class="mt-3 hidden px-2 text-[11px] leading-5 text-gray-400 md:block">{{ t('admin.pricingSync.redesign.detailHint') }}</p></div>
+      <div ref="detailBody" class="min-w-0 max-h-[58vh] overflow-y-auto overscroll-contain pr-2" data-testid="audit-detail-body">
       <section id="audit-panel-result" v-show="activeTab === 'result'" role="tabpanel" aria-labelledby="audit-tab-result" class="space-y-4">
       <p class="rounded-xl border border-gray-200 p-4 leading-6 dark:border-gray-700">{{ audit.reason }}</p><p v-if="outcome" class="text-sm leading-6 text-gray-600 dark:text-gray-400">{{ outcome }}</p>
       <section v-if="audit.price" class="rounded-xl border border-emerald-200 p-4 dark:border-emerald-900"><h4 class="font-semibold">{{ t('admin.pricingSync.audit.price') }}</h4><p class="mt-1 text-xs text-gray-500">{{ t('admin.pricingSync.audit.priceHint') }}</p><div class="mt-3 grid gap-3 sm:grid-cols-3"><div v-for="field in priceFields" :key="field"><p class="text-xs text-gray-500">{{ t(`admin.pricingSync.priceFields.${field}`) }}</p><p class="mt-1 font-mono">{{ price(audit.price[field], field) }}</p></div></div><details v-if="audit.price.intervals" class="mt-3"><summary class="cursor-pointer text-xs text-blue-600">{{ t('admin.pricingSync.audit.tiers') }}</summary><pre class="mt-2 max-h-52 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-gray-50 p-3 text-xs dark:bg-gray-800">{{ JSON.stringify(audit.price.intervals, null, 2) }}</pre></details></section>
@@ -42,6 +44,8 @@
 
         <div v-for="field in ['request', 'response', 'usage'] as const" :key="field" class="rounded-xl border border-gray-200 p-4 dark:border-gray-700"><h4 class="font-medium">{{ t(`admin.pricingSync.audit.${field}`) }}</h4><pre class="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-gray-50 p-3 text-xs leading-6 dark:bg-gray-800">{{ typeof audit[field] === 'object' ? JSON.stringify(audit[field], null, 2) : audit[field] || '—' }}</pre></div>
       </section>
+      </div>
+      </div>
     </div>
     <template #footer><button class="inline-flex min-h-10 items-center justify-center rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-medium hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800" @click="$emit('close')">{{ t('admin.pricingSync.audit.close') }}</button></template>
   </BaseDialog>
@@ -58,17 +62,19 @@ defineEmits<{ (e: 'close'): void }>()
 const { t } = useI18n()
 const tabs = ['result', 'calculation', 'attempts', 'candidates', 'raw'] as const
 const activeTab = ref<(typeof tabs)[number]>('result'), candidateSearch = ref(''), now = ref(Date.now())
+const detailBody = ref<HTMLElement | null>(null)
+watch(activeTab, () => { if (detailBody.value) detailBody.value.scrollTop = 0 })
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => { timer = setInterval(() => { now.value = Date.now() }, 1000) })
 onUnmounted(() => { if (timer) clearInterval(timer) })
-watch(() => `${props.runId}:${props.model}:${props.audit?.checked_at}`, () => { activeTab.value = 'result'; candidateSearch.value = '' })
+watch(() => `${props.runId}:${props.model}:${props.context}:${!!props.audit}`, () => { activeTab.value = 'result'; candidateSearch.value = ''; if (detailBody.value) detailBody.value.scrollTop = 0 })
 const remaining = computed(() => props.audit?.next_retry_at ? Math.max(0, Math.ceil((Date.parse(props.audit.next_retry_at) - now.value) / 1000)) : 0)
 const candidates = computed(() => (props.audit?.candidates ?? []).filter(n => n.toLowerCase().includes(candidateSearch.value.toLowerCase())))
 function time(value: string) { return new Date(value).toLocaleString() }
 function navigate(event: KeyboardEvent, tab: (typeof tabs)[number]) {
   let index = tabs.indexOf(tab)
-  if (event.key === 'ArrowRight') index = (index + 1) % tabs.length
-  else if (event.key === 'ArrowLeft') index = (index + tabs.length - 1) % tabs.length
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') index = (index + 1) % tabs.length
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') index = (index + tabs.length - 1) % tabs.length
   else if (event.key === 'Home') index = 0
   else if (event.key === 'End') index = tabs.length - 1
   else return
@@ -81,5 +87,10 @@ const metadata = computed(() => {
   return fields
 })
 const priceFields = computed(() => ['input_price', 'output_price', 'cache_read_price', 'cache_write_price', 'cache_write_1h_price', 'cache_write_12h_price', 'image_input_price', 'image_output_price', 'per_request_price'].filter(f => typeof props.audit?.price?.[f] === 'number'))
-function price(value: unknown, field: string) { if (typeof value !== 'number') return '—'; return field === 'per_request_price' ? `$${value}/${t(`admin.pricingSync.${props.audit?.price?.billing_mode === 'video' ? 'perSecond' : props.audit?.price?.billing_mode === 'image' ? 'perImage' : 'perRequest'}`)}` : `$${Number((value * 1e6).toPrecision(8))}/1M tokens` }
+function price(value: unknown, field: string) {
+  if (typeof value !== 'number') return '—'
+  const converted = Boolean(props.audit?.calculation?.manufacturer)
+  const amount = field === 'per_request_price' ? value : Number((value * 1e6).toPrecision(8))
+  return field === 'per_request_price' ? `${converted ? '' : '$'}${amount}/${t(`admin.pricingSync.${props.audit?.price?.billing_mode === 'video' ? 'perSecond' : props.audit?.price?.billing_mode === 'image' ? 'perImage' : 'perRequest'}`)}` : converted ? `${amount} ${t('admin.pricingSync.overwrite.balanceUnit')}` : `$${amount}/1M tokens`
+}
 </script>

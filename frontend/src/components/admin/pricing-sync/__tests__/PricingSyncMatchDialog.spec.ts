@@ -10,7 +10,7 @@ describe('PricingSyncMatchDialog', () => {
   it('separates original reference, FX, and peak prices into their own tab', async () => {
     const record = audit()
     record.price = { input_price: 0.00000108, output_price: 0.00000432 }
-    record.calculation = { manufacturer: 'deepseek', original_fx: 7.2, applied_fx: 7.2, fx_source: 'test source', peak_rule: 'Asia/Shanghai weekdays peak ×2', original_price: { input_price: 0.00000015, output_price: 0.0000006 } }
+    record.calculation = { manufacturer: 'deepseek', original_fx: 7.2, applied_fx: 7.2, fx_source: 'test source', peak_rule: 'Asia/Shanghai weekdays peak ×2', original_price: { input_price: 0.00000015, output_price: 0.0000006 }, off_peak: { input: 1.08, output: 4.32, cache_read: 0.0216 }, peak: { input: 2.16, output: 8.64, cache_read: 0.0432 } }
     const wrapper = mount(PricingSyncMatchDialog, { global: { stubs: { teleport: true } }, props: { audit: record, model: record.requested_model, context: 'Account', runId: 12 } })
     await wrapper.get('[data-testid="audit-tab-calculation"]').trigger('click')
     const panel = wrapper.get('#audit-panel-calculation')
@@ -20,6 +20,8 @@ describe('PricingSyncMatchDialog', () => {
     expect(panel.text()).toContain('1.08')
     expect(panel.text()).toContain('2.16')
     expect(panel.text()).toContain('0.15')
+    expect(panel.text()).toContain('0.0432')
+    expect(panel.text()).not.toContain('43,200')
     wrapper.unmount()
   })
   it('separates summary, attempt evidence, candidates and raw records without losing context', async () => {
@@ -48,9 +50,21 @@ describe('PricingSyncMatchDialog', () => {
     const wrapper = mount(PricingSyncMatchDialog, { global: { stubs: { teleport: true } }, props: { audit: record, model: record.requested_model, context: 'Account', runId: 12 } })
     await wrapper.get('[data-testid="audit-tab-attempts"]').trigger('click')
     expect(wrapper.get('#audit-panel-attempts').text()).toContain('admin.pricingSync.evidence.retryWait')
-    await wrapper.setProps({ audit: { ...record, next_retry_at: undefined, phase: 'completed', status: 'matched' } })
+    await wrapper.setProps({ audit: { ...record, checked_at: '2026-12-01T10:01:00Z', next_retry_at: undefined, phase: 'completed', status: 'matched' } })
     expect((wrapper.get('#audit-panel-attempts').element as HTMLElement).style.display).toBe('')
     expect(wrapper.get('#audit-panel-attempts').text()).not.toContain('admin.pricingSync.evidence.retryWait')
+    wrapper.unmount()
+  })
+
+  it('resets detail scroll on category changes without losing the model context', async () => {
+    const record = audit()
+    const wrapper = mount(PricingSyncMatchDialog, { global: { stubs: { teleport: true } }, props: { audit: record, model: record.requested_model, context: 'Account', runId: 12 } })
+    const body = wrapper.get('[data-testid="audit-detail-body"]').element as HTMLElement
+    body.scrollTop = 320
+    await wrapper.get('[data-testid="audit-tab-result"]').trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.get('[data-testid="audit-tab-calculation"]').attributes('aria-selected')).toBe('true')
+    expect(body.scrollTop).toBe(0)
+    expect(wrapper.text()).toContain(record.requested_model)
     wrapper.unmount()
   })
 })
