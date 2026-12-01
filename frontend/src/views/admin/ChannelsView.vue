@@ -901,7 +901,7 @@ function toggleGroupInSection(sectionIdx: number, groupId: number) {
 // ── Pricing helpers ──
 function createEmptyPricingEntry(models: string[] = []): PricingFormEntry {
   return {
-    allow_auto_pricing: false,
+    allow_auto_pricing: true,
     models,
     billing_mode: 'token',
     input_price: null,
@@ -1206,7 +1206,7 @@ function formToAPI(): { group_ids: number[], model_pricing: ChannelModelPricing[
     for (const entry of section.model_pricing) {
       if (entry.models.length === 0) continue
       model_pricing.push({
-        allow_auto_pricing: entry.allow_auto_pricing === true,
+        allow_auto_pricing: entry.allow_auto_pricing !== false,
         platform: section.platform,
         models: entry.models,
         billing_mode: entry.billing_mode,
@@ -1305,7 +1305,7 @@ function apiToForm(channel: Channel): PlatformSection[] {
     const pricing = (channel.model_pricing || [])
       .filter(p => (p.platform || 'anthropic') === platform)
       .map(p => ({
-        allow_auto_pricing: p.allow_auto_pricing === true,
+        allow_auto_pricing: p.allow_auto_pricing !== false,
         models: p.models || [],
         billing_mode: p.billing_mode,
         input_price: perTokenToMTok(p.input_price),

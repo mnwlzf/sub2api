@@ -454,6 +454,26 @@ func TestPricingRequestToService_TimePricingNil(t *testing.T) {
 	require.Nil(t, got[0].TimePricing)
 }
 
+func TestPricingRequestToService_AutoPricingDefaultAndExplicitProtection(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"omitted allows automatic updates", `{"models":["gpt-5"]}`, true},
+		{"explicit true allows automatic updates", `{"models":["gpt-5"],"allow_auto_pricing":true}`, true},
+		{"explicit false protects manual price", `{"models":["gpt-5"],"allow_auto_pricing":false}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req channelModelPricingRequest
+			require.NoError(t, json.Unmarshal([]byte(tc.body), &req))
+			got := pricingRequestToService([]channelModelPricingRequest{req}, true)
+			require.Equal(t, tc.want, got[0].AllowAutoPricing)
+			require.Equal(t, tc.want, pricingToResponse(&got[0]).AllowAutoPricing)
+		})
+	}
+}
+
 // Fast/Flex 和区间倍率只用于渠道售价；思考等级倍率可在账号统计规则中独立配置。
 func TestPricingRequestToService_MultipliersGatedByFlag(t *testing.T) {
 	req := channelModelPricingRequest{

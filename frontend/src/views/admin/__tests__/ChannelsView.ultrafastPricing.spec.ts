@@ -116,6 +116,29 @@ describe('ChannelsView Ultra Fast pricing', () => {
     await flushPromises()
   }
 
+  it('defaults new cards to automatic updates and preserves an explicitly disabled choice after saving', async () => {
+    const wrapper = await createPricingForm()
+    expect(wrapper.get('[data-testid="allow-auto-pricing"]').attributes('aria-checked')).toBe('true')
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    expect(create.mock.lastCall![0].model_pricing[0].allow_auto_pricing).toBe(true)
+
+    await clickButton(wrapper, 'common.edit')
+    await clickButton(wrapper, 'admin.groups.platforms.openai')
+    const toggle = wrapper.get('[data-testid="allow-auto-pricing"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await toggle.trigger('click')
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(update.mock.lastCall![1].model_pricing[0].allow_auto_pricing).toBe(false)
+
+    await clickButton(wrapper, 'common.edit')
+    await clickButton(wrapper, 'admin.groups.platforms.openai')
+    expect(wrapper.get('[data-testid="allow-auto-pricing"]').attributes('aria-checked')).toBe('false')
+    wrapper.unmount()
+  })
+
   it('persists, reopens, updates and clears the multiplier through the real pricing card', async () => {
     const wrapper = await createPricingForm()
     await setMultiplier(wrapper, '3')

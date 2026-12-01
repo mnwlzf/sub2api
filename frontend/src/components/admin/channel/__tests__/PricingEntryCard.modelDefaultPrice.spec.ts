@@ -54,10 +54,14 @@ describe('PricingEntryCard default price auto-fill', () => {
     getModelDefaultPricing.mockResolvedValue({ found: true, input_price: 3e-6, output_price: 15e-6 })
   })
 
-  it('allows each channel price to be protected or opted into automatic updates', async () => {
+  it('allows automatic updates by default and can protect a price explicitly', async () => {
     const entry = createEntry(['deepseek-flash'])
     const wrapper = shallowMount(PricingEntryCard, { props: { entry, enableAutoPricing: true } })
     const toggle = wrapper.get('[data-testid="allow-auto-pricing"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await toggle.trigger('click')
+    expect(wrapper.emitted('update')?.at(-1)?.[0]).toMatchObject({ allow_auto_pricing: false })
+    await wrapper.setProps({ entry: { ...entry, allow_auto_pricing: false } })
     expect(toggle.attributes('aria-checked')).toBe('false')
     await toggle.trigger('click')
     expect(wrapper.emitted('update')?.at(-1)?.[0]).toMatchObject({ allow_auto_pricing: true })
