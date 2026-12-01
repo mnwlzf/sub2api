@@ -1,5 +1,7 @@
 export default {
   pricingSync: {
+    previewing: '正在创建预览…', stopping: '正在请求停止…', starting: '正在启动…', saving: '正在保存…', refreshing: '正在刷新…', accountsPerPage: '每页账号', expandPage: '展开本页', collapsePage: '收起本页',
+    filterGroup: '查看分组', filterAllGroups: '全部分组', filterAccount: '查看账号', filterAllAccounts: '全部账号', filterAccountState: '账号处理状态', filterAllStates: '全部状态', filterParticipated: '已参与处理', filterSkipped: '已跳过账号', filterAttention: '需要关注', clearFilters: '清空筛选', filteredAccounts: '显示 {shown} / {total} 条账号流程', diagnosticFilterHint: '仅筛选本次记录的账号诊断，不会更改任务范围或重新执行。下方价格明细可单独筛选。', unknownGroup: '未记录分组',
     skippedAccounts: '跳过账号 {count}', notFetched: '未请求上游', diagnosticsUnavailable: '这条历史记录未保存逐模型诊断，可重新预览以获取完整明细。', savedScope: '本次执行遵守已保存的分组和平台范围。', overview: '同步控制台', workflowHint: '从发现模型到写入定价，每一步都有结果可查。', completedSteps: '已完成 {done} / {total} 个阶段', expandAccount: '展开明细', discard: '撤销更改', reviewSettings: '预览前请先保存设置',
     platformScope: '分组平台', allPlatforms: '全部平台', scopeSafety: '分组与平台条件同时生效。仅正常且可调度的账号参与；停用、限流、过载、冷却、配额耗尽或到期暂停的账号仅显示跳过原因。每个账号每轮只获取一次模型列表，不逐模型发起测试请求。', platforms: { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', antigravity: 'Antigravity', grok: 'Grok', composite: '混合平台' },
     showLive: '有任务正在执行，点击查看实时进度',
