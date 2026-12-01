@@ -23,7 +23,7 @@ func (h *PricingSyncHandler) GetConfig(c *gin.Context) {
 	response.Success(c, value)
 }
 func (h *PricingSyncHandler) SaveConfig(c *gin.Context) {
-	var input service.PricingSyncConfig
+	input := service.DefaultPricingSyncConfig()
 	if err := c.ShouldBindJSON(&input); err != nil {
 		response.BadRequest(c, "同步任务配置格式无效")
 		return

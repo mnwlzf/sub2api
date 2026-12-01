@@ -43,6 +43,7 @@ func pricingSyncAITestSetup(t *testing.T, answer string) (*PricingSyncService, P
 	s.ai = NewPricingSyncAI(keys, server.URL)
 	c := DefaultPricingSyncConfig()
 	c.AIEnabled = true
+	c.AIRetryCount = 0 // Most cases test a single semantic decision, not retries.
 	c.AIOwnerID = 11
 	c.AIAPIKeyID = 7
 	c.AIModel = "judge-model"

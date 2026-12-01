@@ -47,4 +47,15 @@ describe('PricingSyncAISettings', () => {
     expect(wrapper.get('[role="alert"]').text()).toBe('Quota exhausted')
     expect(wrapper.get('[data-testid="ai-model"]').element).toHaveProperty('value', 'judge-model'); wrapper.unmount()
   })
+  it('exposes retry defaults and allows disabling automatic retries', async () => {
+    const wrapper = mountSettings({ ...config(), ai_enabled: true }); await flushPromises()
+    expect(wrapper.get('[data-testid="ai-retry-count"]').element).toHaveProperty('value', '3')
+    expect(wrapper.get('[data-testid="ai-retry-interval"]').element).toHaveProperty('value', '10')
+    await wrapper.get('[data-testid="ai-retry-count"]').setValue('0')
+    await wrapper.get('[data-testid="ai-retry-interval"]').setValue('30')
+    expect(wrapper.getComponent(PricingSyncAISettings).props('modelValue')).toEqual(expect.objectContaining({ ai_retry_count: 0, ai_retry_interval_seconds: 30 }))
+    expect(mocks.aiTest).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
 })

@@ -22,25 +22,27 @@ var ErrPricingSyncDisabled = infraerrors.BadRequest("PRICING_SYNC_DISABLED", "�
 var ErrPricingSyncConflict = infraerrors.Conflict("PRICING_SYNC_CONFLICT", "配置已发生变化，本次跳过，请重新执行")
 
 type PricingSyncConfig struct {
-	Enabled         bool       `json:"enabled"`
-	IntervalMinutes int        `json:"interval_minutes"`
-	GroupIDs        []int64    `json:"group_ids"`
-	Platforms       []string   `json:"platforms"`
-	AutoCreate      bool       `json:"auto_create"`
-	UpdateExisting  bool       `json:"update_existing"`
-	AdoptExisting   bool       `json:"adopt_existing"`
-	LockedModels    []string   `json:"locked_models"`
-	Revision        int64      `json:"revision"`
-	NextRunAt       *time.Time `json:"next_run_at"`
-	ProbeEnabled    bool       `json:"probe_enabled"`
-	AIEnabled       bool       `json:"ai_enabled"`
-	AIAPIKeyID      int64      `json:"ai_api_key_id"`
-	AIModel         string     `json:"ai_model"`
-	AIOwnerID       int64      `json:"ai_owner_id"`
+	Enabled                bool       `json:"enabled"`
+	IntervalMinutes        int        `json:"interval_minutes"`
+	GroupIDs               []int64    `json:"group_ids"`
+	Platforms              []string   `json:"platforms"`
+	AutoCreate             bool       `json:"auto_create"`
+	UpdateExisting         bool       `json:"update_existing"`
+	AdoptExisting          bool       `json:"adopt_existing"`
+	LockedModels           []string   `json:"locked_models"`
+	Revision               int64      `json:"revision"`
+	NextRunAt              *time.Time `json:"next_run_at"`
+	ProbeEnabled           bool       `json:"probe_enabled"`
+	AIEnabled              bool       `json:"ai_enabled"`
+	AIAPIKeyID             int64      `json:"ai_api_key_id"`
+	AIModel                string     `json:"ai_model"`
+	AIOwnerID              int64      `json:"ai_owner_id"`
+	AIRetryCount           int        `json:"ai_retry_count"`
+	AIRetryIntervalSeconds int        `json:"ai_retry_interval_seconds"`
 }
 
 func DefaultPricingSyncConfig() PricingSyncConfig {
-	return PricingSyncConfig{IntervalMinutes: 360, AutoCreate: true, UpdateExisting: true, GroupIDs: []int64{}, Platforms: []string{}, LockedModels: []string{}}
+	return PricingSyncConfig{AIRetryCount: 3, AIRetryIntervalSeconds: 10, IntervalMinutes: 360, AutoCreate: true, UpdateExisting: true, GroupIDs: []int64{}, Platforms: []string{}, LockedModels: []string{}}
 }
 
 type PricingSyncStep struct {
@@ -262,6 +264,12 @@ func (s *PricingSyncService) Cancel(ctx context.Context, id int64) error {
 }
 
 func (s *PricingSyncService) SaveConfig(ctx context.Context, c PricingSyncConfig) (PricingSyncConfig, error) {
+	if c.AIRetryIntervalSeconds == 0 {
+		c.AIRetryIntervalSeconds = 10
+	}
+	if c.AIRetryCount < 0 || c.AIRetryCount > 10 || c.AIRetryIntervalSeconds < 1 || c.AIRetryIntervalSeconds > 300 {
+		return c, infraerrors.BadRequest("INVALID_AI_RETRY", "AI 重试次数应为 0–10 次，间隔应为 1–300 秒")
+	}
 	if c.IntervalMinutes < 1 || c.IntervalMinutes > 525600 {
 		return c, infraerrors.BadRequest("INVALID_INTERVAL", "执行间隔应为 1 分钟至 365 天")
 	}
@@ -755,8 +763,8 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				return
 			}
 			_ = persist()
-			candidate, source, audit, e := s.matchReference(ctx, c, platform, model, priceModel, cards, catalogHash, aiCache, func(audit *PricingSyncMatchAudit) error {
-				run.Current = "AI 辅助匹配：" + model
+			candidate, source, audit, e := s.matchReference(ctx, c, platform, model, priceModel, cards, catalogHash, aiCache, pricingSyncMatchObserver{check: check, save: func(audit *PricingSyncMatchAudit) error {
+				run.Current = audit.Reason + "：" + model
 				for ref := range candidateAccounts[key] {
 					if idx, ok := accountDetailIndex[fmt.Sprintf("%d:%d", ref.groupID, ref.accountID)]; ok {
 						for j := range run.Details[idx].Models {
@@ -767,7 +775,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					}
 				}
 				return persist()
-			})
+			}})
 			detail.Match = audit
 			for ref := range candidateAccounts[key] {
 				if idx, ok := accountDetailIndex[fmt.Sprintf("%d:%d", ref.groupID, ref.accountID)]; ok {

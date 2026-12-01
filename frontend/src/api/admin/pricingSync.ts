@@ -16,14 +16,20 @@ export interface PricingSyncConfig {
   ai_api_key_id?: number
   ai_model?: string
   ai_owner_id?: number
+  ai_retry_count?: number
+  ai_retry_interval_seconds?: number
 }
 
+export interface PricingSyncAIDecision { relationship: string; evidence: string[]; uncertainties: string[] }
+export interface PricingSyncValidation { rule: string; passed: boolean; message: string }
+export interface PricingSyncMatchAttempt { number: number; status: string; started_at: string; finished_at?: string; duration_ms: number; http_status?: number; request_id?: string; response?: string; usage?: Record<string, unknown>; reference_model?: string; reason: string; retryable: boolean; validation?: PricingSyncValidation[]; decision?: PricingSyncAIDecision }
 export interface PricingSyncMatchAudit {
   method: 'exact' | 'ai'; status: string; requested_model: string; reference_model?: string
   source?: string; reason: string; checked_at: string; catalog_hash: string; candidates?: string[]
   ai_model?: string; api_key_id?: number; api_key_name?: string; owner_id?: number; prompt_version?: string
   request?: string; response?: string; request_id?: string; usage?: Record<string, unknown>; reused?: boolean
   price?: Record<string, unknown>
+  phase?: string; catalog_count?: number; candidate_rule?: string; retry_count?: number; retry_interval_seconds?: number; next_retry_at?: string; attempts?: PricingSyncMatchAttempt[]; validation?: PricingSyncValidation[]; decision?: PricingSyncAIDecision
 }
 export interface PricingSyncKeyOption { id: number; name: string; group_name: string; available: boolean; reason?: string }
 

@@ -29,6 +29,12 @@
           <p v-if="tested" class="text-xs text-emerald-700 dark:text-emerald-300" role="status">{{ t('admin.pricingSync.ai.testPassed') }}</p>
         </div>
       </div>
+      <section class="rounded-xl border border-gray-200 p-4 dark:border-gray-700" aria-labelledby="ai-retry-title">
+        <h4 id="ai-retry-title" class="text-sm font-semibold">{{ t('admin.pricingSync.retry.title') }}</h4>
+        <div class="mt-3 grid gap-4 sm:grid-cols-2"><label class="space-y-2 text-sm"><span class="block">{{ t('admin.pricingSync.retry.count') }}</span><input data-testid="ai-retry-count" type="number" min="0" max="10" step="1" class="input w-full" :value="modelValue.ai_retry_count ?? 3" @input="update('ai_retry_count', Number(($event.target as HTMLInputElement).value))" /></label><label class="space-y-2 text-sm"><span class="block">{{ t('admin.pricingSync.retry.interval') }}</span><input data-testid="ai-retry-interval" type="number" min="1" max="300" step="1" class="input w-full" :value="modelValue.ai_retry_interval_seconds ?? 10" @input="update('ai_retry_interval_seconds', Number(($event.target as HTMLInputElement).value))" /></label></div>
+        <p class="mt-3 text-xs leading-6 text-gray-500">{{ t('admin.pricingSync.retry.summary', { retries: modelValue.ai_retry_count ?? 3, attempts: (modelValue.ai_retry_count ?? 3) + 1, seconds: modelValue.ai_retry_interval_seconds ?? 10 }) }}</p>
+        <p class="mt-1 text-xs leading-6 text-gray-500">{{ t('admin.pricingSync.retry.hint') }}</p>
+      </section>
       <p v-if="error" role="alert" class="rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">{{ error }}</p>
       <div class="rounded-xl bg-gray-50 p-3 text-xs leading-6 text-gray-500 dark:bg-gray-800/70">{{ t('admin.pricingSync.ai.costHint') }}</div>
     </div>
