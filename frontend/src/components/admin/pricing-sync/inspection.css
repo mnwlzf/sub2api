@@ -1,0 +1,29 @@
+.ps-inspector { @apply overflow-hidden rounded-2xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900; }
+.ps-toolbar { @apply flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 dark:border-gray-800; }
+.ps-split { @apply grid min-w-0 lg:grid-cols-[minmax(240px,0.34fr)_minmax(0,1fr)]; }
+.ps-index { @apply min-w-0 border-b border-gray-200 bg-gray-50/50 dark:border-gray-700 dark:bg-gray-950/20 lg:border-b-0 lg:border-r; }
+.ps-list { @apply max-h-[28rem] overflow-y-auto overscroll-contain lg:max-h-[42rem]; scrollbar-gutter: stable; }
+.ps-list-item { @apply relative block w-full border-b border-gray-100 px-4 py-4 text-left transition hover:bg-white focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 dark:border-gray-800 dark:hover:bg-gray-800; }
+.ps-list-item[aria-pressed='true'] { @apply bg-blue-50 shadow-[inset_3px_0_0_0_#3b82f6] dark:bg-blue-950/30; }
+.ps-detail { @apply min-w-0; }
+.ps-detail-head { @apply space-y-3 border-b border-gray-100 p-4 dark:border-gray-800 sm:p-5; }
+.ps-detail-body { @apply space-y-4 p-4 sm:p-5 lg:h-[34rem] lg:overflow-y-auto lg:overscroll-contain; scrollbar-gutter: stable; }
+.ps-heading { @apply text-sm font-semibold text-gray-900 dark:text-gray-100; }
+.ps-label { @apply text-xs font-medium text-gray-500 dark:text-gray-400; }
+.ps-muted { @apply text-xs leading-5 text-gray-500 dark:text-gray-400; }
+.ps-pill { @apply inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium; }
+.ps-neutral { @apply bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300; }
+.ps-good { @apply bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300; }
+.ps-warn { @apply bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200; }
+.ps-info { @apply bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300; }
+.ps-button { @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-600 transition hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800; }
+.ps-primary { @apply border-blue-600 bg-blue-600 text-white hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500; }
+.ps-tabs { @apply flex gap-1 overflow-x-auto border-b border-gray-100 px-4 dark:border-gray-800; }
+.ps-tab { @apply min-h-11 shrink-0 border-b-2 border-transparent px-3 py-3 text-xs font-medium text-gray-500 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:text-white; }
+.ps-tab[aria-selected='true'] { @apply border-blue-600 font-semibold text-blue-700 dark:border-blue-400 dark:text-blue-300; }
+.ps-box { @apply rounded-xl border border-gray-200 p-4 dark:border-gray-700; }
+.ps-notice { @apply rounded-xl bg-gray-50 p-3 text-xs leading-6 text-gray-600 dark:bg-gray-800/60 dark:text-gray-300; }
+.ps-empty { @apply flex min-h-64 flex-col items-center justify-center gap-2 px-6 py-10 text-center text-sm text-gray-500; }
+.ps-stat { @apply flex min-w-0 items-center justify-between gap-3 rounded-xl border border-gray-200 px-4 py-3 text-left dark:border-gray-700; }
+.ps-stat strong { @apply text-2xl font-semibold tabular-nums tracking-tight; }
+.ps-step { @apply min-w-0 rounded-xl border border-gray-200 p-3 dark:border-gray-700; }
