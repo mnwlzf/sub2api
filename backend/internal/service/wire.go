@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"time"
 
@@ -34,8 +35,9 @@ type BuildInfo struct {
 }
 
 // ProvidePricingSyncService starts the optional pricing synchronization worker.
-func ProvidePricingSyncService(repo PricingSyncRepository, groups GroupRepository, accounts AccountRepository, channels ChannelRepository, fetcher *AccountTestService, pricing *PricingService, billing *BillingService, channelService *ChannelService) *PricingSyncService {
+func ProvidePricingSyncService(repo PricingSyncRepository, groups GroupRepository, accounts AccountRepository, channels ChannelRepository, fetcher *AccountTestService, pricing *PricingService, billing *BillingService, channelService *ChannelService, keys APIKeyRepository, cfg *config.Config) *PricingSyncService {
 	svc := NewPricingSyncService(repo, groups, accounts, channels, fetcher, pricing, billing, channelService)
+	svc.ai = NewPricingSyncAI(keys, fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.Port))
 	svc.Start()
 	return svc
 }

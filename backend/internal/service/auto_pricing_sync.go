@@ -32,6 +32,11 @@ type PricingSyncConfig struct {
 	LockedModels    []string   `json:"locked_models"`
 	Revision        int64      `json:"revision"`
 	NextRunAt       *time.Time `json:"next_run_at"`
+	ProbeEnabled    bool       `json:"probe_enabled"`
+	AIEnabled       bool       `json:"ai_enabled"`
+	AIAPIKeyID      int64      `json:"ai_api_key_id"`
+	AIModel         string     `json:"ai_model"`
+	AIOwnerID       int64      `json:"ai_owner_id"`
 }
 
 func DefaultPricingSyncConfig() PricingSyncConfig {
@@ -63,37 +68,43 @@ type PricingSyncDetail struct {
 	Models         []PricingSyncModelDiagnostic `json:"models,omitempty"`
 	Before         *ChannelModelPricing         `json:"before,omitempty"`
 	After          *ChannelModelPricing         `json:"after,omitempty"`
+	Match          *PricingSyncMatchAudit       `json:"match,omitempty"`
 }
 
 type PricingSyncModelDiagnostic struct {
-	Model      string `json:"model"`
-	PriceModel string `json:"price_model,omitempty"`
-	Origin     string `json:"origin"`
-	Status     string `json:"status"`
-	Reason     string `json:"reason"`
+	Model       string                 `json:"model"`
+	PriceModel  string                 `json:"price_model,omitempty"`
+	Origin      string                 `json:"origin"`
+	Status      string                 `json:"status"`
+	Reason      string                 `json:"reason"`
+	RangeAction string                 `json:"range_action,omitempty"`
+	ProbeStatus string                 `json:"probe_status,omitempty"`
+	ProbeReason string                 `json:"probe_reason,omitempty"`
+	Match       *PricingSyncMatchAudit `json:"match,omitempty"`
 }
 
 type PricingSyncRun struct {
-	ID            int64               `json:"id"`
-	Trigger       string              `json:"trigger"`
-	Preview       bool                `json:"preview"`
-	Status        string              `json:"status"`
-	StartedAt     time.Time           `json:"started_at"`
-	FinishedAt    *time.Time          `json:"finished_at,omitempty"`
-	HeartbeatAt   time.Time           `json:"heartbeat_at"`
-	Current       string              `json:"current"`
-	GroupsTotal   int                 `json:"groups_total"`
-	GroupsDone    int                 `json:"groups_done"`
-	AccountsTotal int                 `json:"accounts_total"`
-	AccountsDone  int                 `json:"accounts_done"`
-	Created       int                 `json:"created"`
-	Added         int                 `json:"added"`
-	Updated       int                 `json:"updated"`
-	Skipped       int                 `json:"skipped"`
-	Warnings      int                 `json:"warnings"`
-	Steps         []PricingSyncStep   `json:"steps"`
-	Details       []PricingSyncDetail `json:"details"`
-	Catalog       map[string]any      `json:"catalog"`
+	ID            int64                    `json:"id"`
+	Trigger       string                   `json:"trigger"`
+	Preview       bool                     `json:"preview"`
+	Status        string                   `json:"status"`
+	StartedAt     time.Time                `json:"started_at"`
+	FinishedAt    *time.Time               `json:"finished_at,omitempty"`
+	HeartbeatAt   time.Time                `json:"heartbeat_at"`
+	Current       string                   `json:"current"`
+	GroupsTotal   int                      `json:"groups_total"`
+	GroupsDone    int                      `json:"groups_done"`
+	AccountsTotal int                      `json:"accounts_total"`
+	AccountsDone  int                      `json:"accounts_done"`
+	Created       int                      `json:"created"`
+	Added         int                      `json:"added"`
+	Updated       int                      `json:"updated"`
+	Skipped       int                      `json:"skipped"`
+	Warnings      int                      `json:"warnings"`
+	Steps         []PricingSyncStep        `json:"steps"`
+	Details       []PricingSyncDetail      `json:"details"`
+	Catalog       map[string]any           `json:"catalog"`
+	RangeUpdates  []PricingSyncRangeUpdate `json:"range_updates,omitempty"`
 }
 
 type PricingSyncAccountSnapshot struct {
@@ -157,6 +168,7 @@ type PricingSyncService struct {
 	mu             sync.Mutex
 	closed         bool
 	knownGroups    map[int64]bool
+	ai             *PricingSyncAI
 }
 
 func NewPricingSyncService(repo PricingSyncRepository, groups GroupRepository, accounts AccountRepository, channels ChannelRepository, fetcher *AccountTestService, pricing *PricingService, billing *BillingService, channelService *ChannelService) *PricingSyncService {
@@ -371,6 +383,10 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		for i := range run.Details {
 			for j := range run.Details[i].Models {
 				d := &run.Details[i].Models[j]
+				if d.Match != nil && d.Match.Status == "running" {
+					d.Match.Status = "failed"
+					d.Match.Reason = "任务已结束，未取得完整 AI 判断结果；未采用价格"
+				}
 				if d.Status == "checking" || d.Status == "matched" {
 					d.Status, d.Reason = "not_written", "后续步骤未完成，未写入本次模型定价；请查看渠道或任务结果"
 				}
@@ -551,6 +567,9 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					run.Current = "获取模型：" + a.Name
 					_ = persist()
 					models, source, message, checks := s.discover(ctx, a, run.Preview)
+					if rangeMessage := s.syncDiscoveredRange(ctx, a, models, checks, c, run); rangeMessage != "" {
+						message += rangeMessage
+					}
 					data = discovered{models: models, source: source, message: message, checks: checks}
 					catalogs[a.ID] = data
 					run.AccountsDone++
@@ -559,8 +578,17 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				if _, exists := accountDetailIndex[key]; !exists {
 					detail := PricingSyncDetail{Kind: "account", GroupID: g.ID, GroupName: g.Name, AccountID: a.ID, Name: a.Name, Platform: a.Platform, AccountType: a.Type, ConnectionType: pricingSyncConnection(a), Source: data.source, Status: "success", Message: fmt.Sprintf("已检查 %d 个账号模型；展开查看每个模型的处理结论。", len(data.checks)), Models: append([]PricingSyncModelDiagnostic(nil), data.checks...)}
 					if data.message != "" {
-						detail.Status = "warning"
+						if data.source != "upstream" || strings.Contains(data.message, "未保存") {
+							detail.Status = "warning"
+						}
 						detail.Message = data.message
+					}
+					for _, diagnostic := range data.checks {
+						if diagnostic.ProbeStatus == "failed" {
+							detail.Status = "warning"
+							detail.Message += " 部分模型探活未通过，请查看逐模型结果。"
+							break
+						}
 					}
 					add(detail)
 					accountDetailIndex[key] = len(run.Details) - 1
@@ -577,6 +605,9 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		finish("failed", err)
 		return
 	}
+	cards := s.pricing.exactPricingSnapshot()
+	catalogHash := pricingSyncCatalogHash(cards)
+	aiCache := map[string]*PricingSyncMatchAudit{}
 	plans := []PricingSyncApply{}
 	for _, u := range units {
 		if err := check(); err != nil {
@@ -718,7 +749,38 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					priceModel = target
 				}
 			}
-			candidate, source, e := s.reference(ctx, platform, model, priceModel)
+			run.Current = "匹配价格：" + model
+			if err := check(); err != nil {
+				finish("cancelled", err)
+				return
+			}
+			_ = persist()
+			candidate, source, audit, e := s.matchReference(ctx, c, platform, model, priceModel, cards, catalogHash, aiCache, func(audit *PricingSyncMatchAudit) error {
+				run.Current = "AI 辅助匹配：" + model
+				for ref := range candidateAccounts[key] {
+					if idx, ok := accountDetailIndex[fmt.Sprintf("%d:%d", ref.groupID, ref.accountID)]; ok {
+						for j := range run.Details[idx].Models {
+							if run.Details[idx].Models[j].Model == model {
+								run.Details[idx].Models[j].Match = audit
+							}
+						}
+					}
+				}
+				return persist()
+			})
+			detail.Match = audit
+			for ref := range candidateAccounts[key] {
+				if idx, ok := accountDetailIndex[fmt.Sprintf("%d:%d", ref.groupID, ref.accountID)]; ok {
+					for j := range run.Details[idx].Models {
+						if run.Details[idx].Models[j].Model == model {
+							run.Details[idx].Models[j].Match = audit
+						}
+					}
+				}
+			}
+			if audit.ReferenceModel != "" {
+				priceModel = audit.ReferenceModel
+			}
 			if e != nil {
 				detail.Status = "warning"
 				detail.PriceModel = priceModel
@@ -1022,6 +1084,9 @@ func finalizePricingSyncDiagnostics(run *PricingSyncRun, groupIDs []int64, statu
 			for j := range d.Models {
 				if d.Models[j].Status == "matched" {
 					d.Models[j].Status, d.Models[j].Reason = status, reason
+					if d.Models[j].ProbeStatus == "passed" {
+						d.Models[j].Reason = strings.ReplaceAll(reason, "未验证实际调用", "实际调用探活已通过")
+					}
 				}
 			}
 		}
@@ -1062,7 +1127,9 @@ func (s *PricingSyncService) discover(ctx context.Context, a *Account, preview b
 			d.Status, d.Reason = "account_filtered", "通配符规则无法枚举为具体模型，不自动生成定价"
 		case !enumerable:
 			d.Status, d.Reason = "account_filtered", "当前账号使用透传模式，此映射配置不参与模型枚举"
-		case !a.IsModelSupported(id):
+		case a.IsOpenAIOAuthLike() && !isOpenAIOAuthServableModel(id):
+			d.Status, d.Reason = "account_filtered", "官方 OAuth 平台不能提供该厂商模型"
+		case !a.IsModelSupported(id) && origin != "upstream":
 			d.Status, d.Reason = "account_filtered", "未通过账号模型映射白名单或平台能力规则"
 		default:
 			models[id] = target
@@ -1103,16 +1170,16 @@ func (s *PricingSyncService) reference(ctx context.Context, platform, public, mo
 		}
 		return result, "builtin", nil
 	}
-	if price, ok := getDefaultGrokImagineVideoPrice(model, VideoBillingResolution480P); ok {
+	if price, ok := pricingSyncExactVideoPrice(model, VideoBillingResolution480P); ok {
 		result.BillingMode = BillingModeVideo
 		result.PerRequestPrice = pricingSyncFloat(price)
 		for index, label := range []string{VideoBillingResolution480P, VideoBillingResolution720P, VideoBillingResolution1080P} {
-			value, _ := getDefaultGrokImagineVideoPrice(model, label)
+			value, _ := pricingSyncExactVideoPrice(model, label)
 			result.Intervals = append(result.Intervals, PricingInterval{TierLabel: label, PerRequestPrice: pricingSyncFloat(value), SortOrder: index})
 		}
 		return result, "builtin", nil
 	}
-	card := s.pricing.GetIdentifiedModelPricing(model)
+	card := s.pricing.exactPricingSnapshot()[model]
 	source := "catalog"
 	if card == nil {
 		if _, ok := s.billing.fallbackPrices[strings.ToLower(strings.TrimSpace(model))]; !ok {

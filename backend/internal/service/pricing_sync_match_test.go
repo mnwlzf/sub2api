@@ -1,0 +1,184 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+type pricingSyncAIKeys struct {
+	APIKeyRepository
+	key *APIKey
+	err error
+}
+
+func (r *pricingSyncAIKeys) GetByID(context.Context, int64) (*APIKey, error) { return r.key, r.err }
+
+func pricingSyncAITestSetup(t *testing.T, answer string) (*PricingSyncService, PricingSyncConfig, *int, *pricingSyncAIKeys) {
+	t.Helper()
+	s, _, _ := pricingSyncTestSetup(t)
+	s.pricing.pricingData["deepseek-flash"] = &LiteLLMModelPricing{InputCostPerToken: 1.5e-7, OutputCostPerToken: 6e-7, Mode: "chat", LiteLLMProvider: "deepseek"}
+	s.pricing.pricingData["deepseek-v4-pro"] = &LiteLLMModelPricing{InputCostPerToken: 6.6e-7, OutputCostPerToken: 1.98e-6, Mode: "chat", LiteLLMProvider: "deepseek"}
+	g := int64(3)
+	keys := &pricingSyncAIKeys{key: &APIKey{ID: 7, UserID: 11, Name: "My matching key", Key: "secret-do-not-record", Status: StatusActive, User: &User{ID: 11, Role: "admin", Status: StatusActive}, GroupID: &g, Group: &Group{ID: g, Status: StatusActive}}}
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		require.Equal(t, "Bearer secret-do-not-record", r.Header.Get("Authorization"))
+		require.Equal(t, "/v1/chat/completions", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("x-request-id", "test-request")
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": answer}}}, "usage": map[string]int{"total_tokens": 12}})
+	}))
+	t.Cleanup(server.Close)
+	s.ai = NewPricingSyncAI(keys, server.URL)
+	c := DefaultPricingSyncConfig()
+	c.AIEnabled = true
+	c.AIOwnerID = 11
+	c.AIAPIKeyID = 7
+	c.AIModel = "judge-model"
+	return s, c, &calls, keys
+}
+
+func TestPricingSyncExactDoesNotAskAIAndKeepsPriceAudit(t *testing.T) {
+	s, c, calls, _ := pricingSyncAITestSetup(t, `{}`)
+	cards := s.pricing.exactPricingSnapshot()
+	p, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4-pro", "deepseek-v4-pro", cards, pricingSyncCatalogHash(cards), map[string]*PricingSyncMatchAudit{})
+	require.NoError(t, err)
+	require.Zero(t, *calls)
+	require.Equal(t, "exact", a.Method)
+	require.Equal(t, "matched", a.Status)
+	require.Equal(t, *p.InputPrice, *a.Price.InputPrice)
+	require.NotEmpty(t, a.CatalogHash)
+	require.Empty(t, a.Request)
+}
+
+func TestPricingSyncVersionNameRequiresAIInsteadOfFuzzyPrice(t *testing.T) {
+	s, c, calls, _ := pricingSyncAITestSetup(t, `{"reference_model":"deepseek-flash","reason":"Flash 名称变体"}`)
+	cards := s.pricing.exactPricingSnapshot()
+	cache := map[string]*PricingSyncMatchAudit{}
+	p, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", cards, "snapshot", cache)
+	require.NoError(t, err)
+	require.Equal(t, 1, *calls)
+	require.Equal(t, "ai", a.Method)
+	require.Equal(t, "deepseek-flash", a.ReferenceModel)
+	require.Equal(t, "snapshot", a.CatalogHash)
+	require.NotEmpty(t, a.Request)
+	require.Contains(t, a.Response, "deepseek-flash")
+	require.Equal(t, "test-request", a.RequestID)
+	require.Equal(t, []string{"deepseek-v4.1-flash"}, p.Models)
+	p2, _, a2, err := s.matchReference(context.Background(), c, PlatformDeepseek, "another-public-alias", "deepseek-v4.1-flash", cards, "snapshot", cache)
+	require.NoError(t, err)
+	require.Equal(t, 1, *calls)
+	require.True(t, a2.Reused)
+	require.Equal(t, []string{"another-public-alias"}, p2.Models)
+	require.Equal(t, []string{"deepseek-v4.1-flash"}, a.Price.Models)
+}
+
+func TestPricingSyncAIRejectsInventedCrossVendorAndWrongTier(t *testing.T) {
+	for _, answer := range []string{`{"reference_model":"imaginary-free-model","reason":"guess"}`, `{"reference_model":"test-official","reason":"guess"}`, `{"reference_model":"deepseek-v4-pro","reason":"guess"}`, `{"reference_model":"","reason":"not sure"}`, `not-json`} {
+		t.Run(answer, func(t *testing.T) {
+			s, c, calls, _ := pricingSyncAITestSetup(t, answer)
+			_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{})
+			require.Error(t, err)
+			require.Equal(t, 1, *calls)
+			require.Equal(t, "failed", a.Status)
+			require.Nil(t, a.Price)
+			require.NotEmpty(t, a.Response)
+		})
+	}
+}
+
+func TestPricingSyncNoAIWhenDisabledAndNoSubstringFallback(t *testing.T) {
+	s, c, calls, _ := pricingSyncAITestSetup(t, `{}`)
+	c.AIEnabled = false
+	_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{})
+	require.Error(t, err)
+	require.Zero(t, *calls)
+	require.Equal(t, "unmatched", a.Status)
+}
+
+func TestPricingSyncVideoVariantDoesNotUseBuiltinPrefixPrice(t *testing.T) {
+	s, c, calls, _ := pricingSyncAITestSetup(t, `{}`)
+	c.AIEnabled = false
+	for _, model := range []string{"grok-imagine-video-unknown", "grok-imagine-video-1.5-custom"} {
+		_, _, audit, err := s.matchReference(context.Background(), c, PlatformGrok, model, model, s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{})
+		require.Error(t, err)
+		require.Equal(t, "unmatched", audit.Status)
+		require.Nil(t, audit.Price)
+	}
+	require.Zero(t, *calls)
+}
+
+func TestPricingSyncAIRevalidatesOwnershipAndAvailability(t *testing.T) {
+	for _, mutate := range []func(*APIKey){func(k *APIKey) { k.UserID = 99 }, func(k *APIKey) { k.Status = "disabled" }, func(k *APIKey) { past := time.Now().Add(-time.Hour); k.ExpiresAt = &past }, func(k *APIKey) { k.Quota = 1; k.QuotaUsed = 1 }, func(k *APIKey) { k.User.Role = "user" }, func(k *APIKey) { k.GroupID = nil }} {
+		s, c, calls, keys := pricingSyncAITestSetup(t, `{}`)
+		mutate(keys.key)
+		_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{})
+		require.Error(t, err)
+		require.Zero(t, *calls)
+		require.Equal(t, "failed", a.Status)
+	}
+}
+
+func TestPricingSyncAIAuditRedactsKeyFromReturnedText(t *testing.T) {
+	s, c, _, _ := pricingSyncAITestSetup(t, `{"reference_model":"deepseek-flash","reason":"secret-do-not-record"}`)
+	_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{})
+	require.NoError(t, err)
+	raw, _ := json.Marshal(a)
+	require.NotContains(t, string(raw), "secret-do-not-record")
+	require.Contains(t, string(raw), "[REDACTED]")
+}
+
+func TestPricingSyncDefaultRangeMergeAndProbeOptIn(t *testing.T) {
+	s, repo, f := pricingSyncTestSetup(t)
+	accounts := s.accounts.(*pricingSyncTestAccounts)
+	accounts.byGroup[1][0].Credentials = map[string]any{"model_mapping": map[string]any{"old-alias": "test-official"}}
+	runPricingSyncTest(s, false, DefaultPricingSyncConfig())
+	require.Equal(t, 1, accounts.rangeWrites)
+	require.Empty(t, f.probes)
+	require.Equal(t, "test-official", accounts.byGroup[1][0].GetModelMapping()["test-official"])
+	require.Equal(t, "test-official", accounts.byGroup[1][0].GetModelMapping()["old-alias"])
+	require.Len(t, repo.last.RangeUpdates, 1)
+	c := DefaultPricingSyncConfig()
+	c.ProbeEnabled = true
+	runPricingSyncTest(s, true, c)
+	require.Len(t, f.probes, 2)
+	require.Equal(t, 1, accounts.rangeWrites)
+}
+
+func TestPricingSyncPreviewAndFailedMergeNeverPublishNewRange(t *testing.T) {
+	s, repo, _ := pricingSyncTestSetup(t)
+	accounts := s.accounts.(*pricingSyncTestAccounts)
+	accounts.byGroup[1][0].Credentials = map[string]any{"model_mapping": map[string]any{"old": "unpriced"}}
+	runPricingSyncTest(s, true, DefaultPricingSyncConfig())
+	require.Zero(t, accounts.rangeWrites)
+	require.Empty(t, repo.last.RangeUpdates)
+	require.Empty(t, repo.channels.channels)
+	accounts.rangeErr = errors.New("conflict")
+	runPricingSyncTest(s, false, DefaultPricingSyncConfig())
+	require.Zero(t, repo.applies)
+	require.Empty(t, accounts.byGroup[1][0].GetModelMapping()["test-official"])
+	require.True(t, strings.Contains(repo.last.Details[0].Message, "未保存"))
+}
+
+func TestPricingSyncFailedProbeNotPricedOrAddedToAccount(t *testing.T) {
+	s, repo, f := pricingSyncTestSetup(t)
+	f.probeErr = errors.New("request failed")
+	c := DefaultPricingSyncConfig()
+	c.ProbeEnabled = true
+	runPricingSyncTest(s, false, c)
+	require.Equal(t, []string{"test-official"}, f.probes)
+	require.Zero(t, s.accounts.(*pricingSyncTestAccounts).rangeWrites)
+	require.Zero(t, repo.applies)
+	require.Positive(t, repo.last.Warnings)
+}

@@ -886,6 +886,9 @@ func registerPricingSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		return
 	}
 	sync := admin.Group("/pricing-sync")
+	sync.GET("/ai/keys", h.Admin.PricingSync.AIKeys)
+	sync.GET("/ai/models", h.Admin.PricingSync.AIModels)
+	sync.POST("/ai/test", h.Admin.PricingSync.AITest)
 	sync.GET("/config", h.Admin.PricingSync.GetConfig)
 	sync.PUT("/config", h.Admin.PricingSync.SaveConfig)
 	sync.GET("/runs", h.Admin.PricingSync.ListRuns)

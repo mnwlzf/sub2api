@@ -11,14 +11,28 @@ export interface PricingSyncConfig {
   locked_models: string[]
   revision: number
   next_run_at: string | null
+  probe_enabled?: boolean
+  ai_enabled?: boolean
+  ai_api_key_id?: number
+  ai_model?: string
+  ai_owner_id?: number
 }
 
+export interface PricingSyncMatchAudit {
+  method: 'exact' | 'ai'; status: string; requested_model: string; reference_model?: string
+  source?: string; reason: string; checked_at: string; catalog_hash: string; candidates?: string[]
+  ai_model?: string; api_key_id?: number; api_key_name?: string; owner_id?: number; prompt_version?: string
+  request?: string; response?: string; request_id?: string; usage?: Record<string, unknown>; reused?: boolean
+  price?: Record<string, unknown>
+}
+export interface PricingSyncKeyOption { id: number; name: string; group_name: string; available: boolean; reason?: string }
+
 export interface PricingSyncStep { key: string; status: string; message: string }
-export interface PricingSyncModelDiagnostic { model: string; price_model?: string; origin: string; status: string; reason: string }
+export interface PricingSyncModelDiagnostic { model: string; price_model?: string; origin: string; status: string; reason: string; range_action?: string; probe_status?: string; probe_reason?: string; match?: PricingSyncMatchAudit }
 export interface PricingSyncDetail {
   kind: string; status: string; group_id?: number; group_name?: string; channel_id?: number; account_id?: number
   name: string; platform?: string; account_type?: string; connection_type?: string; source?: string; model?: string
-  price_model?: string; message: string; models?: PricingSyncModelDiagnostic[]; before?: Record<string, unknown>; after?: Record<string, unknown>
+  price_model?: string; message: string; models?: PricingSyncModelDiagnostic[]; before?: Record<string, unknown>; after?: Record<string, unknown>; match?: PricingSyncMatchAudit
 }
 export interface PricingSyncRun {
   id: number; trigger: string; preview: boolean; status: string; started_at: string
@@ -29,6 +43,9 @@ export interface PricingSyncRun {
 }
 
 export const pricingSyncAPI = {
+  async aiKeys(page = 1, search = '') { return (await apiClient.get<{ items: PricingSyncKeyOption[]; page: number; total: number; pages: number }>('/admin/pricing-sync/ai/keys', { params: { page, search } })).data },
+  async aiModels(keyID: number) { return (await apiClient.get<string[]>('/admin/pricing-sync/ai/models', { params: { key_id: keyID }, timeout: 75000 })).data },
+  async aiTest(keyID: number, model: string) { return (await apiClient.post('/admin/pricing-sync/ai/test', { key_id: keyID, model }, { timeout: 75000 })).data },
   async getConfig() { return (await apiClient.get<PricingSyncConfig>('/admin/pricing-sync/config')).data },
   async saveConfig(value: PricingSyncConfig) { return (await apiClient.put<PricingSyncConfig>('/admin/pricing-sync/config', value)).data },
   async listRuns() { return (await apiClient.get<PricingSyncRun[]>('/admin/pricing-sync/runs')).data },

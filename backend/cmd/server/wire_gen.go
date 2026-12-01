@@ -277,7 +277,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	pelicanProbeHandler := admin.NewPelicanProbeHandler(pelicanProbeService)
 	channelHandler := admin.NewChannelHandler(channelService, billingService, pricingService)
 	pricingSyncRepository := repository.NewPricingSyncRepository(db)
-	pricingSyncService := service.ProvidePricingSyncService(pricingSyncRepository, groupRepository, accountRepository, channelRepository, accountTestService, pricingService, billingService, channelService)
+	pricingSyncService := service.ProvidePricingSyncService(pricingSyncRepository, groupRepository, accountRepository, channelRepository, accountTestService, pricingService, billingService, channelService, apiKeyRepository, configConfig)
 	pricingSyncHandler := admin.NewPricingSyncHandler(pricingSyncService)
 	channelMonitorHandler := admin.NewChannelMonitorHandler(channelMonitorService)
 	channelMonitorRequestTemplateRepository := repository.NewChannelMonitorRequestTemplateRepository(client, db)

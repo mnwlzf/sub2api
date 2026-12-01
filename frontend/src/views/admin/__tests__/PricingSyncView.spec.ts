@@ -3,9 +3,10 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PricingSyncView from '@/views/admin/PricingSyncView.vue'
 
-const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), saveConfig: vi.fn(), listRuns: vi.fn(), getRun: vi.fn(), run: vi.fn(), preview: vi.fn(), cancel: vi.fn(), success: vi.fn() }))
+const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), saveConfig: vi.fn(), listRuns: vi.fn(), getRun: vi.fn(), run: vi.fn(), preview: vi.fn(), cancel: vi.fn(), success: vi.fn(), listAccounts: vi.fn(), getGroups: vi.fn() }))
 vi.mock('@/api/admin/pricingSync', () => ({ pricingSyncAPI: mocks }))
-vi.mock('@/api/admin/groups', () => ({ default: {}, getAll: vi.fn().mockResolvedValue([{ id: 1, name: 'OAuth group', platform: 'openai' }, { id: 2, name: 'Relay group', platform: 'anthropic' }]) }))
+vi.mock('@/api/admin/groups', () => ({ default: {}, getAllIncludingInactive: mocks.getGroups }))
+vi.mock('@/api/admin/accounts', () => ({ default: {}, list: mocks.listAccounts }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: mocks.success }) }))
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (key: string) => key }) }))
 
@@ -15,7 +16,7 @@ const mountView = () => mount(PricingSyncView, { global: { stubs: { AppLayout: d
 function button(wrapper: ReturnType<typeof mountView>, key: string) { return wrapper.findAll('button').find(item => item.text() === `admin.pricingSync.${key}`)! }
 
 describe('PricingSyncView', () => {
-  beforeEach(() => { vi.clearAllMocks(); mocks.getConfig.mockResolvedValue(config()); mocks.listRuns.mockResolvedValue([]); mocks.getRun.mockResolvedValue(run()); mocks.preview.mockResolvedValue({ ...run(), preview: true }); mocks.saveConfig.mockImplementation(async value => ({ ...value, revision: value.revision + 1 })); mocks.run.mockResolvedValue(run()); mocks.cancel.mockResolvedValue({}) })
+  beforeEach(() => { vi.clearAllMocks(); mocks.getGroups.mockResolvedValue([{ id: 1, name: 'OAuth group', platform: 'openai', status: 'active' }, { id: 2, name: 'Relay group', platform: 'anthropic', status: 'active' }]); mocks.listAccounts.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 }); mocks.getConfig.mockResolvedValue(config()); mocks.listRuns.mockResolvedValue([]); mocks.getRun.mockResolvedValue(run()); mocks.preview.mockResolvedValue({ ...run(), preview: true }); mocks.saveConfig.mockImplementation(async value => ({ ...value, revision: value.revision + 1 })); mocks.run.mockResolvedValue(run()); mocks.cancel.mockResolvedValue({}) })
 
   it('keeps automatic execution off until the administrator saves the switch', async () => {
     const wrapper = mountView(); await flushPromises()
@@ -167,4 +168,83 @@ describe('PricingSyncView', () => {
     expect((wrapper.get('[data-testid="diagnostic-search"]').element as HTMLInputElement).value).toBe('')
     wrapper.unmount()
   })
+
+  it('loads groups outside the selected run and searches account management across all pages', async () => {
+    mocks.getGroups.mockResolvedValue([{ id: 1, name: 'OAuth group', platform: 'openai', status: 'active' }, { id: 99, name: 'Inactive group', platform: 'openai', status: 'inactive' }])
+    mocks.listRuns.mockResolvedValue([run()])
+    mocks.listAccounts.mockImplementation(async (_page, _size, filters) => ({ items: filters?.search === 'Missing account' ? [{ id: 999, name: 'Missing account', platform: 'openai', type: 'apikey', group_ids: [99] }] : [], total: filters?.search ? 1 : 0, page: 1, page_size: 50 }))
+    const wrapper = mountView(); await flushPromises()
+    expect(wrapper.get('[data-testid="diagnostic-group"]').text()).toContain('Inactive group #99')
+    await wrapper.get('[data-testid="diagnostic-group"]').setValue('99'); await flushPromises()
+    await wrapper.get('[data-testid="diagnostic-search"]').setValue('Missing account')
+    await vi.waitFor(() => expect(mocks.listAccounts).toHaveBeenCalledWith(1, 50, expect.objectContaining({ group: '99', search: 'Missing account', lite: '1' }), expect.anything()))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="diagnostic-account"]').text()).toContain('Missing account #999')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).toContain('admin.pricingSync.noAccountFlow')
+    expect(mocks.run).not.toHaveBeenCalled(); expect(mocks.preview).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('makes accounts discoverable without any previous run and allows loading later pages', async () => {
+    const account = { id: 201, name: 'Page one account', platform: 'openai', type: 'apikey', group_ids: [1] }
+    mocks.listAccounts.mockImplementation(async (page: number) => ({ items: page === 1 ? [account] : [{ ...account, id: 202, name: 'Page two account' }], total: 2, page, page_size: 50 }))
+    const wrapper = mountView(); await flushPromises()
+    expect(wrapper.get('[data-testid="diagnostic-account"]').text()).toContain('Page one account')
+    await wrapper.get('[data-testid="directory-more"]').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="diagnostic-account"]').text()).toContain('Page two account')
+    await wrapper.get('[data-testid="diagnostic-account"]').setValue('202')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).toContain('Page two account')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).toContain('admin.pricingSync.noAccountFlow')
+    wrapper.unmount()
+  })
+
+  it('does not replace newer account search results with a slower earlier response', async () => {
+    type Result = { items: { id: number; name: string; platform: string; type: string; group_ids: number[] }[]; total: number; page: number; page_size: number }
+    let finishSlow: (value: Result) => void = () => {}
+    mocks.listAccounts.mockImplementation(async (_page, _size, filters) => {
+      if (filters?.search === 'slow') return new Promise<Result>(resolve => { finishSlow = resolve })
+      return { items: filters?.search === 'fast' ? [{ id: 302, name: 'fast account', platform: 'openai', type: 'apikey', group_ids: [1] }] : [], total: filters?.search === 'fast' ? 1 : 0, page: 1, page_size: 50 }
+    })
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-testid="diagnostic-search"]').setValue('slow')
+    await vi.waitFor(() => expect(mocks.listAccounts).toHaveBeenCalledWith(1, 50, expect.objectContaining({ search: 'slow' }), expect.anything()))
+    await wrapper.get('[data-testid="diagnostic-search"]').setValue('fast')
+    await vi.waitFor(() => expect(wrapper.get('[data-testid="diagnostic-account"]').text()).toContain('fast account'))
+    finishSlow({ items: [{ id: 301, name: 'slow account', platform: 'openai', type: 'apikey', group_ids: [1] }], total: 1, page: 1, page_size: 50 }); await flushPromises()
+    expect(wrapper.get('[data-testid="diagnostic-account"]').text()).toContain('fast account')
+    expect(wrapper.get('[data-testid="diagnostic-account"]').text()).not.toContain('slow account')
+    wrapper.unmount()
+  })
+
+  it('finds an existing flow by the current account name after the account was renamed', async () => {
+    mocks.listRuns.mockResolvedValue([run()])
+    mocks.listAccounts.mockResolvedValue({ items: [{ id: 11, name: 'Renamed account', platform: 'openai', type: 'oauth', group_ids: [1] }], total: 1, page: 1, page_size: 50 })
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-testid="diagnostic-search"]').setValue('Renamed account')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).toContain('model-a')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).not.toContain('admin.pricingSync.noAccountFlow')
+    wrapper.unmount()
+  })
+  it('shows exact and AI evidence separately and opens the immutable price snapshot', async () => {
+    const record = run()
+    const audit = { method: 'exact', status: 'matched', requested_model: 'model-a', reference_model: 'model-a', reason: 'Exact catalog key', checked_at: '2026-12-01T10:00:00Z', catalog_hash: 'historical-catalog', price: { input_price: 0.000001, output_price: 0.000002 } }
+    const aiAudit = { ...audit, method: 'ai', requested_model: 'model-c', reference_model: 'known-model', reason: 'AI selected an existing card', ai_model: 'judge-model', api_key_id: 7, api_key_name: 'My judge key', request: 'candidate input', response: 'decision output' }
+    const data = { ...record, details: [{ ...record.details[0]!, models: [
+      { model: 'model-a', origin: 'upstream', status: 'ready', reason: 'saved', match: audit },
+      { model: 'model-c', origin: 'upstream', status: 'ready', reason: 'saved', match: aiAudit }
+    ] }] }
+    mocks.listRuns.mockResolvedValue([data]); mocks.getRun.mockResolvedValue(data)
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-testid="diagnostic-account"]').setValue('11')
+    await wrapper.get('[data-testid="match-filter"]').setValue('ai')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).toContain('model-c')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).not.toContain('model-a')
+    await wrapper.get('[data-testid="model-audit"]').trigger('click'); await flushPromises()
+    expect(document.body.textContent).toContain('historical-catalog')
+    expect(document.body.textContent).toContain('My judge key #7')
+    expect(document.body.textContent).toContain('$1/1M tokens')
+    expect(document.body.textContent).toContain('AI selected an existing card')
+    wrapper.unmount()
+  })
+
 })

@@ -126,10 +126,6 @@ func (r *pricingSyncRepository) StartRun(ctx context.Context, trigger string, pr
 			return nil, c, err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM model_pricing_sync_runs WHERE status<>'running' AND id NOT IN (SELECT id FROM model_pricing_sync_runs ORDER BY id DESC LIMIT 100)`)
-	if err != nil {
-		return nil, c, err
-	}
 	if err = tx.Commit(); err != nil {
 		return nil, c, err
 	}

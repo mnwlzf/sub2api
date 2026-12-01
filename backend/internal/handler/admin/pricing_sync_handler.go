@@ -1,7 +1,10 @@
 package admin
 
 import (
+	"strconv"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -25,7 +28,12 @@ func (h *PricingSyncHandler) SaveConfig(c *gin.Context) {
 		response.BadRequest(c, "同步任务配置格式无效")
 		return
 	}
-	value, err := h.service.SaveConfig(c.Request.Context(), input)
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "请使用管理员账号登录后保存设置")
+		return
+	}
+	value, err := h.service.SaveConfigForAdmin(c.Request.Context(), input, subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -78,4 +86,56 @@ func (h *PricingSyncHandler) Cancel(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"cancel_requested": true})
+}
+
+func (h *PricingSyncHandler) AIKeys(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	if page < 1 {
+		page = 1
+	}
+	items, p, err := h.service.AIKeys(c.Request.Context(), subject.UserID, page, c.Query("search"))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"items": items, "page": p.Page, "total": p.Total, "pages": p.Pages})
+}
+func (h *PricingSyncHandler) AIModels(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	id, _ := strconv.ParseInt(c.Query("key_id"), 10, 64)
+	models, err := h.service.AIModels(c.Request.Context(), subject.UserID, id)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, models)
+}
+func (h *PricingSyncHandler) AITest(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	var in struct {
+		KeyID int64  `json:"key_id"`
+		Model string `json:"model"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		response.BadRequest(c, "测试参数无效")
+		return
+	}
+	if err := h.service.AITest(c.Request.Context(), subject.UserID, in.KeyID, in.Model); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{"success": true})
 }

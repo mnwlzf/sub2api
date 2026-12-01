@@ -23,7 +23,39 @@ func (r *pricingSyncTestGroups) ListActive(context.Context) ([]Group, error) { r
 
 type pricingSyncTestAccounts struct {
 	AccountRepository
-	byGroup map[int64][]Account
+	byGroup     map[int64][]Account
+	rangeWrites int
+	rangeErr    error
+}
+
+func (r *pricingSyncTestAccounts) MergePricingSyncModels(_ context.Context, a *Account, additions map[string]string, _ int64, _ int64) error {
+	if r.rangeErr != nil {
+		return r.rangeErr
+	}
+	r.rangeWrites++
+	for group, accounts := range r.byGroup {
+		for i := range accounts {
+			if accounts[i].ID == a.ID {
+				credentials := map[string]any{}
+				for k, v := range accounts[i].Credentials {
+					credentials[k] = v
+				}
+				mapping := map[string]any{}
+				if old, ok := credentials["model_mapping"].(map[string]any); ok {
+					for k, v := range old {
+						mapping[k] = v
+					}
+				}
+				for k, v := range additions {
+					mapping[k] = v
+				}
+				credentials["model_mapping"] = mapping
+				accounts[i].Credentials = credentials
+			}
+		}
+		r.byGroup[group] = accounts
+	}
+	return nil
 }
 
 func (r *pricingSyncTestAccounts) ListByGroup(_ context.Context, id int64) ([]Account, error) {
@@ -41,6 +73,13 @@ type pricingSyncTestFetcher struct {
 	ids      map[int64][]string
 	failures map[int64]error
 	calls    []int64
+	probes   []string
+	probeErr error
+}
+
+func (r *pricingSyncTestFetcher) ProbePricingSyncModel(_ context.Context, id int64, model string) error {
+	r.probes = append(r.probes, model)
+	return r.probeErr
 }
 
 func (r *pricingSyncTestFetcher) FetchUpstreamSupportedModels(_ context.Context, a *Account) ([]string, error) {
@@ -204,7 +243,8 @@ func TestPricingSyncDiagnosticsKeepFilteredAndConfiguredAliases(t *testing.T) {
 	for _, d := range models {
 		byModel[d.Model] = d
 	}
-	require.Equal(t, "account_filtered", byModel["not-in-account-allowlist"].Status)
+	require.Equal(t, "no_price", byModel["not-in-account-allowlist"].Status)
+	require.Equal(t, "planned_add", byModel["not-in-account-allowlist"].RangeAction)
 	require.Equal(t, "upstream", byModel["not-in-account-allowlist"].Origin)
 	require.Equal(t, "configured", byModel["configured-alias"].Origin)
 	require.Equal(t, "test-official", byModel["configured-alias"].PriceModel)
