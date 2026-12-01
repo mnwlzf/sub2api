@@ -61,7 +61,8 @@ const saved = computed<PricingSyncScope>(() => ({ ...empty(), group_ids: props.c
 watch(() => props.show, show => {
   if (!show) return
   mode.value = props.initialScope ? 'custom' : 'saved'
-  draft.value = JSON.parse(JSON.stringify(props.initialScope || saved.value))
+  // Only an explicit historical rerun may seed the custom scope.
+  draft.value = JSON.parse(JSON.stringify(props.initialScope || empty()))
   allGroups.value = draft.value.group_ids.length === 0
   groupSearch.value = ''
 }, { immediate: true })

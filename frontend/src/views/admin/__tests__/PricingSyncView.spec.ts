@@ -70,15 +70,22 @@ describe('PricingSyncView', () => {
   })
 
   it.each([true, false])('passes the temporary scope to preview or sync without changing task settings (preview=%s)', async preview => {
-    mocks.getConfig.mockResolvedValue({ ...config(), enabled: true })
+    mocks.getConfig.mockResolvedValue({ ...config(), enabled: true, group_ids: [1], platforms: ['openai'] })
     const wrapper = mountView(); await flushPromises()
     await button(wrapper, preview ? 'preview' : 'runNow').trigger('click')
-    const dialog = wrapper.getComponent({ name: 'PricingSyncRunDialog' })
     const scope = { group_ids: [2], platforms: ['anthropic'], account_types: ['apikey'], connection_types: ['relay_api'] }
-    dialog.vm.$emit('submit', scope); await flushPromises()
+    document.body.querySelector<HTMLInputElement>('[data-testid="run-scope-custom"]')!.click()
+    await flushPromises()
+    document.body.querySelector<HTMLInputElement>('[data-testid="run-all-groups"]')!.click()
+    await flushPromises()
+    document.body.querySelector<HTMLInputElement>('[data-testid="run-group-2"]')!.click()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="run-platforms-anthropic"]')!.click()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="run-account_types-apikey"]')!.click()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="run-connection_types-relay_api"]')!.click()
+    await flushPromises()
+    await confirmRun()
     expect(preview ? mocks.preview : mocks.run).toHaveBeenCalledWith(scope)
     expect(mocks.saveConfig).not.toHaveBeenCalled()
-    expect(dialog.props('show')).toBe(false)
     wrapper.unmount()
   })
 

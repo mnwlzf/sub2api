@@ -86,7 +86,7 @@ export default {
       title: 'Scope for this run', previewTitle: 'Choose scope and preview', runTitle: 'Choose scope and sync',
       intro: 'Choose a temporary scope for each run. Preview and sync support the same filters; scheduled tasks continue to use the saved task scope.',
       saved: 'Use task settings', savedHint: 'Use saved groups and platforms, with all authentication and connection types.',
-      custom: 'Customize this run', customHint: 'Select multiple groups, platforms, authentication types and connection types for this run only.',
+      custom: 'Customize this run', customHint: 'Choose groups, platforms, authentication and connection types independently of the saved task scope. Unrestricted dimensions mean all. Applies to this run only.',
       authentication: 'Account authentication', connection: 'Account connection', all: 'Any', effective: 'Scope to execute', recorded: 'Scope of the selected run',
       conflictingTypes: 'The selected authentication and connection types cannot match any account. Adjust either filter: OAuth uses Official OAuth; API Key accounts use Official API or Custom / Relay API.',
       intersection: 'Values within a dimension are combined with OR; dimensions are combined with AND. Platform filters select groups; accounts must also satisfy the group platform rules. Excluded or unschedulable accounts are only recorded as skipped, with no model discovery or probes.',
