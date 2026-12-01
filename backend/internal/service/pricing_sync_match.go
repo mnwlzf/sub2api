@@ -54,6 +54,7 @@ type PricingSyncMatchAudit struct {
 	Usage                json.RawMessage           `json:"usage,omitempty"`
 	Reused               bool                      `json:"reused"`
 	Price                *ChannelModelPricing      `json:"price,omitempty"`
+	Calculation          *PricingSyncCalculation   `json:"calculation,omitempty"`
 	Phase                string                    `json:"phase,omitempty"`
 	CatalogCount         int                       `json:"catalog_count,omitempty"`
 	CandidateRule        string                    `json:"candidate_rule,omitempty"`

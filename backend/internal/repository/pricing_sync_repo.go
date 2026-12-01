@@ -16,6 +16,20 @@ import (
 
 type pricingSyncRepository struct{ db *sql.DB }
 
+func (r *pricingSyncRepository) GetFXRate(ctx context.Context) (*service.PricingSyncFXRate, error) {
+	var rate service.PricingSyncFXRate
+	err := r.db.QueryRowContext(ctx, `SELECT rate,source,rate_date::text,fetched_at FROM model_pricing_sync_fx_rate WHERE id=1`).Scan(&rate.Rate, &rate.Source, &rate.RateDate, &rate.FetchedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &rate, err
+}
+
+func (r *pricingSyncRepository) SaveFXRate(ctx context.Context, rate service.PricingSyncFXRate) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO model_pricing_sync_fx_rate(id,rate,source,rate_date,fetched_at) VALUES(1,$1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET rate=EXCLUDED.rate,source=EXCLUDED.source,rate_date=EXCLUDED.rate_date,fetched_at=EXCLUDED.fetched_at`, rate.Rate, rate.Source, rate.RateDate, rate.FetchedAt)
+	return err
+}
+
 func NewPricingSyncRepository(db *sql.DB) service.PricingSyncRepository {
 	return &pricingSyncRepository{db: db}
 }

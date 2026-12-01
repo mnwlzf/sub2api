@@ -7,6 +7,21 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 const audit = (): PricingSyncMatchAudit => ({ method: 'ai', status: 'matched', requested_model: 'deepseek-v4.1-flash', reference_model: 'deepseek-flash', checked_at: '2026-12-01T10:00:00Z', catalog_hash: 'saved-catalog', reason: 'AI explanation', candidates: ['deepseek-flash', 'deepseek-v4-pro'], candidate_rule: 'Same family text cards', retry_count: 3, retry_interval_seconds: 10, price: { input_price: 0.000001 }, decision: { relationship: 'Flash alias', evidence: ['same vendor'], uncertainties: ['alias not manually verified'] }, attempts: [{ number: 1, status: 'failed', started_at: '2026-12-01T10:00:00Z', finished_at: '2026-12-01T10:00:01Z', duration_ms: 1000, http_status: 503, request_id: 'failed-request', reason: 'Service unavailable', retryable: true }, { number: 2, status: 'matched', started_at: '2026-12-01T10:00:11Z', duration_ms: 200, reason: 'Matched card', retryable: false, response: 'Successful decision' }] })
 
 describe('PricingSyncMatchDialog', () => {
+  it('separates original reference, FX, and peak prices into their own tab', async () => {
+    const record = audit()
+    record.price = { input_price: 0.00000108, output_price: 0.00000432 }
+    record.calculation = { manufacturer: 'deepseek', original_fx: 7.2, applied_fx: 7.2, fx_source: 'test source', peak_rule: 'Asia/Shanghai weekdays peak ×2', original_price: { input_price: 0.00000015, output_price: 0.0000006 } }
+    const wrapper = mount(PricingSyncMatchDialog, { global: { stubs: { teleport: true } }, props: { audit: record, model: record.requested_model, context: 'Account', runId: 12 } })
+    await wrapper.get('[data-testid="audit-tab-calculation"]').trigger('click')
+    const panel = wrapper.get('#audit-panel-calculation')
+    expect((panel.element as HTMLElement).style.display).toBe('')
+    expect(panel.text()).toContain('test source')
+    expect(panel.text()).toContain('7.2')
+    expect(panel.text()).toContain('1.08')
+    expect(panel.text()).toContain('2.16')
+    expect(panel.text()).toContain('0.15')
+    wrapper.unmount()
+  })
   it('separates summary, attempt evidence, candidates and raw records without losing context', async () => {
     const wrapper = mount(PricingSyncMatchDialog, { global: { stubs: { teleport: true } }, props: { audit: audit(), model: 'deepseek-v4.1-flash', context: 'Group / Account', runId: 12 } })
     await flushPromises()

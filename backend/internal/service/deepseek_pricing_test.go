@@ -76,6 +76,56 @@ func TestIsDeepSeekModel(t *testing.T) {
 	}
 }
 
+func TestPricingSyncCalculationAppliesFXAndSharedDeepSeekSchedule(t *testing.T) {
+	s, _, _ := pricingSyncTestSetup(t)
+	s.pricing.pricingData["deepseek-flash"] = &LiteLLMModelPricing{InputCostPerToken: 1.5e-7, OutputCostPerToken: 6e-7, CacheReadInputTokenCost: 3e-9, LiteLLMProvider: "deepseek", Mode: "chat"}
+	price, _, err := s.reference(context.Background(), PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-flash")
+	require.NoError(t, err)
+	rate := &PricingSyncFXRate{Rate: 7.2, Source: "test", RateDate: "2026-12-01"}
+	audit := &PricingSyncMatchAudit{}
+	calculated := calculatePricingSyncPrice(price, "deepseek", rate, audit)
+	require.InDelta(t, 1.08e-6, *calculated.InputPrice, 1e-15)
+	require.InDelta(t, 4.32e-6, *calculated.OutputPrice, 1e-15)
+	require.Equal(t, "Asia/Shanghai", calculated.TimePricing.Timezone)
+	require.True(t, calculated.TimePricing.WeekdaysOnly)
+	require.Equal(t, 2.0, calculated.TimePricing.MultiplierAt(time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)))
+	require.Equal(t, 1.0, calculated.TimePricing.MultiplierAt(time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)))
+	require.NotNil(t, audit.Calculation)
+	require.InDelta(t, 7.2, audit.Calculation.AppliedFX, 1e-9)
+	require.InDelta(t, 1.08, audit.Calculation.OffPeak["input"], 1e-9)
+	require.InDelta(t, 2.16, audit.Calculation.Peak["input"], 1e-9)
+	require.InDelta(t, 1.5e-7, *audit.Calculation.OriginalPrice.InputPrice, 1e-15)
+}
+
+func TestPricingSyncCalculationUsesExchangeRateFloor(t *testing.T) {
+	input := 1.5e-7
+	price := ChannelModelPricing{InputPrice: &input}
+	got := calculatePricingSyncPrice(price, "deepseek", &PricingSyncFXRate{Rate: 6.1}, nil)
+	require.InDelta(t, 1.000005e-6, *got.InputPrice, 1e-15)
+}
+
+func TestPricingSyncGeneratedDeepSeekCardBillsPeakExactlyOnce(t *testing.T) {
+	s, _, _ := pricingSyncTestSetup(t)
+	s.pricing.pricingData["deepseek-flash"] = &LiteLLMModelPricing{InputCostPerToken: 1.5e-7, OutputCostPerToken: 6e-7, CacheReadInputTokenCost: 3e-9, LiteLLMProvider: "deepseek", Mode: "chat"}
+	base, _, err := s.reference(context.Background(), PlatformOpenAI, "deepseek-v4.1-flash", "deepseek-flash")
+	require.NoError(t, err)
+	card := calculatePricingSyncPrice(base, "deepseek", &PricingSyncFXRate{Rate: 7.2}, nil)
+	bs, resolver := newTokenCostTestEnv(t, PlatformOpenAI, []ChannelModelPricing{card}, s.pricing)
+	gid := int64(100)
+	for _, tc := range []struct {
+		at   time.Time
+		want float64
+	}{
+		{time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC), 0.648},
+		{time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), 0.324},
+		{time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC), 0.324},
+	} {
+		cost, err := bs.CalculateCostUnified(CostInput{Ctx: context.Background(), Model: "deepseek-v4.1-flash", GroupID: &gid, Tokens: UsageTokens{InputTokens: 100_000, OutputTokens: 50_000}, RateMultiplier: 1, Resolver: resolver, PricingAt: tc.at})
+		require.NoError(t, err)
+		require.InDelta(t, tc.want, cost.TotalCost, 1e-10)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 默认价卡（Source=LiteLLM）按官方峰谷倍率计费；分组/渠道自定义定价不叠加
 // ---------------------------------------------------------------------------

@@ -95,6 +95,17 @@ type pricingSyncTestRepo struct {
 	managed  map[int64]map[string]PricingSyncManagedModel
 	stop     bool
 	applyErr error
+	fx       *PricingSyncFXRate
+	fxWrites int
+}
+
+func (r *pricingSyncTestRepo) GetFXRate(context.Context) (*PricingSyncFXRate, error) {
+	return r.fx, nil
+}
+func (r *pricingSyncTestRepo) SaveFXRate(_ context.Context, rate PricingSyncFXRate) error {
+	r.fx = &rate
+	r.fxWrites++
+	return nil
 }
 
 func (r *pricingSyncTestRepo) SaveRun(_ context.Context, run *PricingSyncRun) error {
@@ -188,6 +199,38 @@ func TestPricingSyncPreviewNeverWritesChannels(t *testing.T) {
 	require.Zero(t, repo.applies)
 	require.Empty(t, repo.channels.channels)
 	require.Equal(t, 1, repo.last.Added)
+}
+
+func TestPricingSyncPublishesFXAndDeepSeekScheduleWithoutCompounding(t *testing.T) {
+	s, repo, fetcher := pricingSyncTestSetup(t)
+	fetcher.ids[1] = []string{"deepseek-flash"}
+	s.pricing.pricingData["deepseek-flash"] = &LiteLLMModelPricing{InputCostPerToken: 1.5e-7, OutputCostPerToken: 6e-7, CacheReadInputTokenCost: 3e-9, LiteLLMProvider: "deepseek", Mode: "chat"}
+	calls := 0
+	s.fetchFX = func(context.Context) (*PricingSyncFXRate, error) {
+		calls++
+		return &PricingSyncFXRate{Rate: 7.2, Source: "test", RateDate: "2026-12-01", FetchedAt: time.Now()}, nil
+	}
+	c := DefaultPricingSyncConfig()
+	runPricingSyncTest(s, true, c)
+	require.Zero(t, repo.applies)
+	require.Zero(t, repo.fxWrites)
+	runPricingSyncTest(s, false, c)
+	require.Len(t, repo.channels.channels, 1)
+	price := repo.channels.channels[0].ModelPricing[0]
+	require.True(t, price.AllowAutoPricing)
+	require.InDelta(t, 1.08e-6, *price.InputPrice, 1e-15)
+	require.NotNil(t, price.TimePricing)
+	require.Equal(t, 7.2, repo.last.ExchangeRate.Rate)
+	runPricingSyncTest(s, false, c)
+	require.InDelta(t, 1.08e-6, *repo.channels.channels[0].ModelPricing[0].InputPrice, 1e-15)
+	require.Zero(t, repo.last.Updated)
+	require.Equal(t, 3, calls)
+	for _, detail := range repo.last.Details {
+		if detail.Kind == "model" {
+			require.NotNil(t, detail.Match.Calculation)
+			require.InDelta(t, 1.5e-7, *detail.Match.Calculation.OriginalPrice.InputPrice, 1e-15)
+		}
+	}
 }
 
 func TestPricingSyncUnknownPriceDoesNotPublishEmptyChannel(t *testing.T) {
@@ -354,10 +397,12 @@ func TestPricingSyncPreservesManualChangesAndLockedModels(t *testing.T) {
 	c := DefaultPricingSyncConfig()
 	runPricingSyncTest(s, false, c)
 	repo.channels.channels[0].ModelPricing[0].InputPrice = pricingSyncFloat(9e-6)
+	repo.channels.channels[0].ModelPricing[0].AllowAutoPricing = false
 	runPricingSyncTest(s, false, c)
 	require.Equal(t, 9e-6, *repo.channels.channels[0].ModelPricing[0].InputPrice)
 	require.Zero(t, repo.last.Updated)
 	c.LockedModels = []string{"test-official"}
+	repo.channels.channels[0].ModelPricing[0].AllowAutoPricing = true
 	runPricingSyncTest(s, false, c)
 	require.Equal(t, 9e-6, *repo.channels.channels[0].ModelPricing[0].InputPrice)
 }
@@ -382,7 +427,7 @@ func TestPricingSyncMediaReferencesKeepTheirBillingModes(t *testing.T) {
 	require.NoError(t, validateChannelConfig([]ChannelModelPricing{video}, nil))
 }
 
-func TestPricingSyncUpdatesOnlyManagedPricesAndCanAdoptManualPrices(t *testing.T) {
+func TestPricingSyncRespectsPerCardOverwritePermission(t *testing.T) {
 	s, repo, _ := pricingSyncTestSetup(t)
 	c := DefaultPricingSyncConfig()
 	runPricingSyncTest(s, false, c)
@@ -392,9 +437,10 @@ func TestPricingSyncUpdatesOnlyManagedPricesAndCanAdoptManualPrices(t *testing.T
 	require.Equal(t, 1, repo.last.Updated)
 	delete(repo.managed, int64(1))
 	repo.channels.channels[0].ModelPricing[0].InputPrice = pricingSyncFloat(8e-6)
+	repo.channels.channels[0].ModelPricing[0].AllowAutoPricing = false
 	runPricingSyncTest(s, false, c)
 	require.Equal(t, 8e-6, *repo.channels.channels[0].ModelPricing[0].InputPrice)
-	c.AdoptExisting = true
+	repo.channels.channels[0].ModelPricing[0].AllowAutoPricing = true
 	runPricingSyncTest(s, false, c)
 	require.Equal(t, 3e-6, *repo.channels.channels[0].ModelPricing[0].InputPrice)
 	require.Equal(t, 1, repo.last.Updated)

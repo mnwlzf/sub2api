@@ -28,7 +28,7 @@ type PricingSyncConfig struct {
 	Platforms              []string   `json:"platforms"`
 	AutoCreate             bool       `json:"auto_create"`
 	UpdateExisting         bool       `json:"update_existing"`
-	AdoptExisting          bool       `json:"adopt_existing"`
+	AdoptExisting          bool       `json:"adopt_existing"` // Legacy field; per-card AllowAutoPricing now controls overwrites.
 	LockedModels           []string   `json:"locked_models"`
 	Revision               int64      `json:"revision"`
 	NextRunAt              *time.Time `json:"next_run_at"`
@@ -106,6 +106,7 @@ type PricingSyncRun struct {
 	Steps         []PricingSyncStep        `json:"steps"`
 	Details       []PricingSyncDetail      `json:"details"`
 	Catalog       map[string]any           `json:"catalog"`
+	ExchangeRate  *PricingSyncFXRate       `json:"exchange_rate,omitempty"`
 	RangeUpdates  []PricingSyncRangeUpdate `json:"range_updates,omitempty"`
 }
 
@@ -149,6 +150,8 @@ type PricingSyncRepository interface {
 	GetAccountSnapshot(context.Context, int64, string) (*PricingSyncAccountSnapshot, error)
 	SaveAccountSnapshot(context.Context, PricingSyncAccountSnapshot) error
 	ManagedModels(context.Context, int64) (map[string]PricingSyncManagedModel, error)
+	GetFXRate(context.Context) (*PricingSyncFXRate, error)
+	SaveFXRate(context.Context, PricingSyncFXRate) error
 }
 
 type PricingSyncModelFetcher interface {
@@ -171,11 +174,12 @@ type PricingSyncService struct {
 	closed         bool
 	knownGroups    map[int64]bool
 	ai             *PricingSyncAI
+	fetchFX        func(context.Context) (*PricingSyncFXRate, error)
 }
 
 func NewPricingSyncService(repo PricingSyncRepository, groups GroupRepository, accounts AccountRepository, channels ChannelRepository, fetcher *AccountTestService, pricing *PricingService, billing *BillingService, channelService *ChannelService) *PricingSyncService {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &PricingSyncService{repo: repo, groups: groups, accounts: accounts, channels: channels, fetcher: fetcher, pricing: pricing, billing: billing, channelService: channelService, ctx: ctx, cancel: cancel}
+	return &PricingSyncService{repo: repo, groups: groups, accounts: accounts, channels: channels, fetcher: fetcher, pricing: pricing, billing: billing, channelService: channelService, ctx: ctx, cancel: cancel, fetchFX: fetchPricingSyncFXRate}
 }
 
 func (s *PricingSyncService) Start() {
@@ -633,14 +637,6 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		} else {
 			name = pricingSyncChannelName(u.groups[0])
 		}
-		managedModels := map[string]PricingSyncManagedModel{}
-		if channelID > 0 {
-			managedModels, err = s.repo.ManagedModels(ctx, channelID)
-			if err != nil {
-				finish("failed", errors.New("读取自动管理模型记录失败"))
-				return
-			}
-		}
 		// A wildcard would make "only priced models" admit unknown model names.
 		wildcard := false
 		for _, p := range existing {
@@ -723,10 +719,11 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				continue
 			}
 			index, exists := indices[key]
-			managed, isManaged := managedModels[key]
-			if exists && ((!isManaged && !c.AdoptExisting) || (isManaged && managed.Fingerprint != pricingSyncFingerprint(prices[index]))) {
+			if exists && !prices[index].AllowAutoPricing {
 				detail.Status = "skipped"
-				detail.Message = "保留手动配置或近期手动修改的价格；自动任务不会覆盖"
+				detail.Message = "该条定价未开启“允许自动任务覆盖”，保留现有价格；可在渠道价格设置中单独开启"
+				old := prices[index].Clone()
+				detail.Before = &old
 				add(detail)
 				for ref := range candidateAccounts[key] {
 					setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, "protected", detail.Message)
@@ -801,10 +798,27 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			}
 			detail.PriceModel = priceModel
 			detail.Source = source
+			manufacturer := pricingSyncChineseManufacturer(platform, model, priceModel, cards[priceModel])
+			if manufacturer != "" && run.ExchangeRate == nil {
+				run.Current = "获取美元兑人民币汇率"
+				_ = persist()
+				rate, rateErr := s.resolveFXRate(ctx, run.Preview)
+				if err := check(); err != nil {
+					finish("cancelled", err)
+					return
+				}
+				run.ExchangeRate = &rate
+				if rateErr != nil {
+					add(PricingSyncDetail{Kind: "exchange_rate", Status: "warning", Message: rate.Message})
+				}
+			}
+			candidate = calculatePricingSyncPrice(candidate, manufacturer, run.ExchangeRate, audit)
 			if exists {
 				old := prices[index].Clone()
 				detail.Before = &old
-				candidate.TimePricing = old.TimePricing
+				if candidate.TimePricing == nil {
+					candidate.TimePricing = old.TimePricing
+				}
 				candidate.FastMultiplier = old.FastMultiplier
 				candidate.FlexMultiplier = old.FlexMultiplier
 				candidate.UltrafastMultiplier = old.UltrafastMultiplier
@@ -812,6 +826,8 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				candidate.ChannelID = old.ChannelID
 				candidate.CreatedAt = old.CreatedAt
 				candidate.UpdatedAt = old.UpdatedAt
+				final := candidate.Clone()
+				audit.Price = &final
 				if pricingSyncSame(old, candidate) {
 					detail.Status = "unchanged"
 					detail.Message = "参考价未变化"
@@ -824,7 +840,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				}
 				prices[index] = candidate
 				detail.Status = "planned_update"
-				detail.Message = "按系统参考价更新"
+				detail.Message = "已允许自动覆盖，按原始参考价重新计算（含适用汇率与 DeepSeek 默认峰谷规则）"
 			} else {
 				prices = append(prices, candidate)
 				detail.Status = "planned_add"
@@ -1168,7 +1184,7 @@ func (s *PricingSyncService) discover(ctx context.Context, a *Account, preview b
 }
 
 func (s *PricingSyncService) reference(ctx context.Context, platform, public, model string) (ChannelModelPricing, string, error) {
-	result := ChannelModelPricing{Platform: platform, Models: []string{public}, BillingMode: BillingModeToken}
+	result := ChannelModelPricing{Platform: platform, Models: []string{public}, BillingMode: BillingModeToken, AllowAutoPricing: true}
 	if price, ok := getDefaultGrokImagineImagePrice(model, ImageBillingSize2K); ok {
 		result.BillingMode = BillingModeImage
 		result.PerRequestPrice = pricingSyncFloat(price)
@@ -1232,6 +1248,9 @@ func (s *PricingSyncService) reference(ctx context.Context, platform, public, mo
 	}
 	if sched != nil && len(sched.Tiers) > 1 {
 		result.Intervals = plazaIntervalsFromTiers(sched.Tiers)
+	}
+	if isDeepSeekModel(model) || isDeepSeekModel(public) || platform == PlatformDeepseek {
+		result.TimePricing = defaultDeepseekTimePricing()
 	}
 	return result, source, nil
 }

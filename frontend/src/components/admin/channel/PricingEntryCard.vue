@@ -61,6 +61,11 @@
       </button>
     </div>
 
+    <div v-if="enableAutoPricing" class="mt-3 flex items-start justify-between gap-4 rounded-xl border p-3" :class="entry.allow_auto_pricing ? 'border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950/30' : 'border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900'">
+      <div><p class="text-xs font-semibold">{{ t('admin.pricingSync.overwrite.title') }}</p><p class="mt-1 text-xs leading-5 text-gray-500">{{ t(entry.allow_auto_pricing ? 'admin.pricingSync.overwrite.allowedHint' : 'admin.pricingSync.overwrite.protectedHint') }}</p></div>
+      <button type="button" role="switch" :aria-checked="!!entry.allow_auto_pricing" :aria-label="t('admin.pricingSync.overwrite.title')" data-testid="allow-auto-pricing" class="shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600" :class="entry.allow_auto_pricing ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300'" @click="emit('update', { ...entry, allow_auto_pricing: !entry.allow_auto_pricing })">{{ t(entry.allow_auto_pricing ? 'admin.pricingSync.overwrite.allowed' : 'admin.pricingSync.overwrite.protected') }}</button>
+    </div>
+
     <!-- Expandable content with transition -->
     <div
       class="collapsible-content"
@@ -104,7 +109,7 @@
           <!-- Default prices (fallback when no interval matches) -->
           <label class="mt-3 block text-xs font-medium text-gray-500 dark:text-gray-400">
             {{ t('admin.channels.form.defaultPrices') }}
-            <span class="ml-1 font-normal text-gray-400">$/MTok</span>
+            <span class="ml-1 font-normal text-gray-400">{{ priceUnit }}</span>
           </label>
           <div class="pricing-default-grid mt-1 grid gap-2">
             <div>
@@ -331,11 +336,14 @@ const props = withDefaults(defineProps<{
   hideTokenIntervals?: boolean
   enableTimePricing?: boolean
   enableTierMultipliers?: boolean
+  enableAutoPricing?: boolean
 }>(), {
   hideTokenIntervals: false,
   enableTimePricing: false,
   enableTierMultipliers: false,
 })
+
+const priceUnit = computed(() => ['deepseek', 'kimi', 'zhipu', 'minimax'].includes(props.platform || '') ? t('admin.pricingSync.overwrite.balanceUnit') : '$/MTok')
 
 const emit = defineEmits<{
   update: [entry: PricingFormEntry]

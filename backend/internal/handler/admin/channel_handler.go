@@ -58,6 +58,7 @@ type updateChannelRequest struct {
 }
 
 type channelModelPricingRequest struct {
+	AllowAutoPricing           bool                       `json:"allow_auto_pricing"`
 	Platform                   string                     `json:"platform" binding:"omitempty,max=50"`
 	Models                     []string                   `json:"models" binding:"required,min=1,max=100"`
 	BillingMode                string                     `json:"billing_mode" binding:"omitempty,oneof=token per_request image"`
@@ -134,6 +135,7 @@ type channelResponse struct {
 }
 
 type channelModelPricingResponse struct {
+	AllowAutoPricing           bool                        `json:"allow_auto_pricing"`
 	ID                         int64                       `json:"id"`
 	Platform                   string                      `json:"platform"`
 	Models                     []string                    `json:"models"`
@@ -267,6 +269,7 @@ func pricingToResponse(p *service.ChannelModelPricing) channelModelPricingRespon
 		intervals = append(intervals, intervalToResponse(iv))
 	}
 	return channelModelPricingResponse{
+		AllowAutoPricing:           p.AllowAutoPricing,
 		ID:                         p.ID,
 		Platform:                   platform,
 		Models:                     models,
@@ -371,6 +374,7 @@ func pricingRequestToService(reqs []channelModelPricingRequest, allowChannelMult
 			ultrafastMultiplier = r.UltrafastMultiplier
 		}
 		result = append(result, service.ChannelModelPricing{
+			AllowAutoPricing:           r.AllowAutoPricing,
 			Platform:                   platform,
 			Models:                     r.Models,
 			BillingMode:                billingMode,

@@ -40,6 +40,7 @@ export interface ChannelTimePricing {
 }
 
 export interface ChannelModelPricing {
+  allow_auto_pricing?: boolean
   id?: number
   platform: string
   models: string[]

@@ -24,6 +24,7 @@ export interface PricingSyncAIDecision { relationship: string; evidence: string[
 export interface PricingSyncValidation { rule: string; passed: boolean; message: string }
 export interface PricingSyncMatchAttempt { number: number; status: string; started_at: string; finished_at?: string; duration_ms: number; http_status?: number; request_id?: string; response?: string; usage?: Record<string, unknown>; reference_model?: string; reason: string; retryable: boolean; validation?: PricingSyncValidation[]; decision?: PricingSyncAIDecision }
 export interface PricingSyncMatchAudit {
+  calculation?: PricingSyncCalculation
   method: 'exact' | 'ai'; status: string; requested_model: string; reference_model?: string
   source?: string; reason: string; checked_at: string; catalog_hash: string; candidates?: string[]
   ai_model?: string; api_key_id?: number; api_key_name?: string; owner_id?: number; prompt_version?: string
@@ -31,6 +32,8 @@ export interface PricingSyncMatchAudit {
   price?: Record<string, unknown>
   phase?: string; catalog_count?: number; candidate_rule?: string; retry_count?: number; retry_interval_seconds?: number; next_retry_at?: string; attempts?: PricingSyncMatchAttempt[]; validation?: PricingSyncValidation[]; decision?: PricingSyncAIDecision
 }
+export interface PricingSyncCalculation { manufacturer: string; original_fx: number; applied_fx: number; fx_source: string; peak_rule?: string; off_peak?: Record<string, number>; peak?: Record<string, number>; original_price: Record<string, unknown> }
+export interface PricingSyncFXRate { rate: number; source: string; rate_date: string; fetched_at: string; message?: string }
 export interface PricingSyncKeyOption { id: number; name: string; group_name: string; available: boolean; reason?: string }
 
 export interface PricingSyncStep { key: string; status: string; message: string }
@@ -45,6 +48,7 @@ export interface PricingSyncRun {
   finished_at?: string; heartbeat_at: string; current: string
   groups_total: number; groups_done: number; accounts_total: number; accounts_done: number
   created: number; added: number; updated: number; skipped: number; warnings: number
+  exchange_rate?: PricingSyncFXRate
   steps: PricingSyncStep[]; details?: PricingSyncDetail[]; catalog?: Record<string, unknown>
 }
 

@@ -316,16 +316,15 @@ func isDeepSeekModel(model string) bool {
 // 01:00–04:00 与 06:00–10:00 UTC（半开区间），仅工作日；
 // 周末（北京时间周六/周日）全天低谷。北京时间用固定 +8 偏移（无夏令时）。
 func deepseekPeakMultiplierAt(now time.Time) float64 {
-	beijing := now.In(time.FixedZone("Asia/Shanghai", 8*3600))
-	switch beijing.Weekday() {
-	case time.Saturday, time.Sunday:
-		return 1.0
-	}
-	switch h := now.UTC().Hour(); {
-	case h >= 1 && h < 4, h >= 6 && h < 10:
-		return 2.0
-	}
-	return 1.0
+	return defaultDeepseekTimePricing().MultiplierAt(now)
+}
+
+// Shared by default billing and generated channel cards, so they cannot drift.
+func defaultDeepseekTimePricing() *ChannelTimePricing {
+	return &ChannelTimePricing{Timezone: "Asia/Shanghai", WeekdaysOnly: true, Periods: []ChannelTimePricingPeriod{
+		{StartTime: "09:00:00", EndTime: "12:00:00", Multiplier: 2},
+		{StartTime: "14:00:00", EndTime: "18:00:00", Multiplier: 2},
+	}}
 }
 
 // isDeepSeekProModel 判断模型名是否归入 deepseek-v4-pro 档（含版本化名称，

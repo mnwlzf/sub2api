@@ -35,6 +35,16 @@ describe('PricingSyncView', () => {
     wrapper.unmount()
   })
 
+  it('explains FX, DeepSeek peak pricing, per-card overrides, and schedule rules in settings', async () => {
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-testid="section-settings"]').trigger('click')
+    await wrapper.get('#setting-tab-calculation').trigger('click')
+    expect(wrapper.text()).toContain('admin.pricingSync.policy.exchangeTitle')
+    expect(wrapper.text()).toContain('admin.pricingSync.policy.peakTitle')
+    expect(wrapper.text()).toContain('admin.pricingSync.policy.overwriteTitle')
+    wrapper.unmount()
+  })
+
   it('restores live progress and account and price detail after reopening the page', async () => {
     mocks.listRuns.mockResolvedValue([run('running')]); mocks.getRun.mockResolvedValue(run('running'))
     const wrapper = mountView(); await flushPromises()
