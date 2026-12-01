@@ -19,6 +19,27 @@ async function confirmRun() { document.body.querySelector<HTMLButtonElement>('[d
 describe('PricingSyncView', () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.getGroups.mockResolvedValue([{ id: 1, name: 'OAuth group', platform: 'openai', status: 'active' }, { id: 2, name: 'Relay group', platform: 'anthropic', status: 'active' }]); mocks.listAccounts.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 }); mocks.getConfig.mockResolvedValue(config()); mocks.listRuns.mockResolvedValue([]); mocks.getRun.mockResolvedValue(run()); mocks.preview.mockResolvedValue({ ...run(), preview: true }); mocks.saveConfig.mockImplementation(async value => ({ ...value, revision: value.revision + 1 })); mocks.run.mockResolvedValue(run()); mocks.cancel.mockResolvedValue({}) })
 
+  it('shows removed prices without an after card and keeps pending deletions distinct', async () => {
+    const value = { ...run(), removed: 1, rebuilds: [{ channel_id: 10, name: 'Shared', complete: true, status: 'saved', checked: 1, message: 'All accounts checked', removed: 1, protected: 0, undetermined: 0 }], details: [
+      { kind: 'model', name: 'Shared', model: 'delisted', status: 'removed', message: 'Confirmed absent upstream', before: { input_price: 0.000003, output_price: 0.000004 } },
+      { kind: 'model', name: 'Shared', model: 'pending-delete', status: 'planned_remove', message: 'Preview deletion', before: { input_price: 0.000005 } },
+      ...run().details,
+    ] }
+    mocks.listRuns.mockResolvedValue([value]); mocks.getRun.mockResolvedValue(value)
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[data-testid="section-changes"]').trigger('click')
+    await wrapper.get('select[aria-label="Detail filter"]').setValue('removed')
+    const table = wrapper.get('#sync-changes table')
+    expect(table.text()).toContain('delisted')
+    expect(table.text()).toContain('pending-delete')
+    expect(table.text()).not.toContain('public-model')
+    expect(table.text()).toContain('admin.pricingSync.status.removed')
+    expect(table.text()).toContain('admin.pricingSync.status.planned_remove')
+    expect(table.text()).toContain('admin.pricingSync.rebuild.noNewPrice')
+    expect(table.text()).toContain('0.000003')
+    wrapper.unmount()
+  })
+
   it('keeps automatic execution off until the administrator saves the switch', async () => {
     const wrapper = mountView(); await flushPromises()
     expect(wrapper.get('[data-testid="sync-enabled"]').element).toHaveProperty('checked', false)

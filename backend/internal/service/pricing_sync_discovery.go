@@ -17,6 +17,65 @@ type PricingSyncModelRangeWriter interface {
 	MergePricingSyncModels(context.Context, *Account, map[string]string, int64, int64) error
 }
 
+type PricingSyncModelRangePruner interface {
+	PrunePricingSyncModels(context.Context, *Account, map[string]string, int64, int64) error
+}
+
+const PricingSyncManagedRangeKey = "pricing_sync_managed_models"
+
+// Return only mappings proven to have been inserted by this task, whose values
+// have not subsequently been changed by an administrator.
+func pricingSyncStaleRange(a *Account, live map[string]bool) map[string]string {
+	stale := map[string]string{}
+	raw, _ := json.Marshal(a.Extra[PricingSyncManagedRangeKey])
+	var owned map[string]string
+	_ = json.Unmarshal(raw, &owned)
+	for public, target := range owned {
+		if !live[target] && a.GetModelMapping()[public] == target {
+			stale[public] = target
+		}
+	}
+	return stale
+}
+
+// Keep the worker's snapshot in step with a successful atomic range write.
+func ApplyPricingSyncRange(a *Account, models map[string]string, remove bool) {
+	credentials, extra := map[string]any{}, map[string]any{}
+	for k, v := range a.Credentials {
+		credentials[k] = v
+	}
+	for k, v := range a.Extra {
+		extra[k] = v
+	}
+	mapping := map[string]string{}
+	data, _ := json.Marshal(a.Credentials["model_mapping"])
+	_ = json.Unmarshal(data, &mapping)
+	owned := map[string]string{}
+	data, _ = json.Marshal(a.Extra[PricingSyncManagedRangeKey])
+	_ = json.Unmarshal(data, &owned)
+	if mapping == nil {
+		mapping = map[string]string{}
+	}
+	if owned == nil {
+		owned = map[string]string{}
+	}
+	for k, v := range models {
+		if remove {
+			delete(mapping, k)
+			delete(owned, k)
+		} else {
+			mapping[k] = v
+			owned[k] = v
+		}
+	}
+	rawMapping := map[string]any{}
+	for k, v := range mapping {
+		rawMapping[k] = v
+	}
+	credentials["model_mapping"], extra[PricingSyncManagedRangeKey] = rawMapping, owned
+	a.Credentials, a.Extra = credentials, extra
+}
+
 type pricingSyncProber interface {
 	ProbePricingSyncModel(context.Context, int64, string) error
 }
@@ -48,14 +107,46 @@ func (s *AccountTestService) ProbePricingSyncModel(ctx context.Context, accountI
 	return errors.New("未收到探活成功结果；未采用此模型，请查看账号测试或调用日志")
 }
 
-func (s *PricingSyncService) syncDiscoveredRange(ctx context.Context, a *Account, models map[string]string, checks []PricingSyncModelDiagnostic, c PricingSyncConfig, run *PricingSyncRun) string {
+func (s *PricingSyncService) syncDiscoveredRange(ctx context.Context, a *Account, models map[string]string, checks []PricingSyncModelDiagnostic, c PricingSyncConfig, run *PricingSyncRun, fresh bool) string {
+	rangeMessage := ""
+	if fresh {
+		live := map[string]bool{}
+		for _, d := range checks {
+			if strings.Contains(d.Origin, "upstream") {
+				live[d.Model] = true
+			}
+		}
+		stale := pricingSyncStaleRange(a, live)
+		if len(stale) > 0 {
+			if !run.Preview {
+				writer, ok := s.accounts.(PricingSyncModelRangePruner)
+				if !ok || writer.PrunePricingSyncModels(ctx, a, stale, run.ID, c.Revision) != nil {
+					for i := range checks {
+						if !mappingSupportsRequestedModel(a.GetModelMapping(), checks[i].Model) {
+							delete(models, checks[i].Model)
+							checks[i].Status, checks[i].RangeAction, checks[i].Reason = "account_filtered", "failed", "账号范围清理失败或配置已变化，未采用新增模型，请重试"
+						}
+					}
+					return "过期账号范围未保存：清理失败或配置已变化，本轮不删除旧定价或补齐新范围。"
+				}
+				ApplyPricingSyncRange(a, stale, true)
+				run.RangeUpdates = append(run.RangeUpdates, PricingSyncRangeUpdate{AccountID: a.ID, Models: stale, Status: "removed"})
+			}
+			for i := range checks {
+				if _, ok := stale[checks[i].Model]; ok {
+					checks[i].RangeAction = map[bool]string{true: "planned_remove", false: "removed"}[run.Preview]
+				}
+			}
+			rangeMessage = fmt.Sprintf("%s %d 个过期自动账号映射；手工映射保留。", map[bool]string{true: "预览将清理", false: "已清理"}[run.Preview], len(stale))
+		}
+	}
 	additions := map[string]string{}
 	mapping := a.GetModelMapping()
 	for i := range checks {
 		d := &checks[i]
 		d.ProbeStatus = "not_requested"
 		// Only a fresh upstream response can enlarge the configured account range.
-		if !strings.Contains(d.Origin, "upstream") || d.Status == "account_filtered" {
+		if !strings.Contains(d.Origin, "upstream") || d.Status == "account_filtered" || d.Status == "upstream_missing" {
 			continue
 		}
 		if !mappingSupportsRequestedModel(mapping, d.Model) {
@@ -109,7 +200,7 @@ func (s *PricingSyncService) syncDiscoveredRange(ctx context.Context, a *Account
 		}
 	}
 	if len(additions) == 0 {
-		return ""
+		return rangeMessage
 	}
 	if !run.Preview {
 		writer, ok := s.accounts.(PricingSyncModelRangeWriter)
@@ -135,7 +226,8 @@ func (s *PricingSyncService) syncDiscoveredRange(ctx context.Context, a *Account
 				checks[i].RangeAction = "added"
 			}
 		}
+		ApplyPricingSyncRange(a, additions, false)
 		run.RangeUpdates = append(run.RangeUpdates, PricingSyncRangeUpdate{AccountID: a.ID, Models: additions, Status: "added"})
 	}
-	return fmt.Sprintf("%s %d 个上游模型到账号范围；已有映射保留。", map[bool]string{true: "预览将补齐", false: "已补齐"}[run.Preview], len(additions))
+	return rangeMessage + fmt.Sprintf("%s %d 个上游模型到账号范围；已有映射保留。", map[bool]string{true: "预览将补齐", false: "已补齐"}[run.Preview], len(additions))
 }

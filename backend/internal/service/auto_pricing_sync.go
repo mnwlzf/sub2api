@@ -86,30 +86,33 @@ type PricingSyncModelDiagnostic struct {
 }
 
 type PricingSyncRun struct {
-	Scope           *PricingSyncScope        `json:"scope,omitempty"`
-	ScopeOverridden bool                     `json:"scope_overridden,omitempty"`
-	ID              int64                    `json:"id"`
-	Trigger         string                   `json:"trigger"`
-	Preview         bool                     `json:"preview"`
-	Status          string                   `json:"status"`
-	StartedAt       time.Time                `json:"started_at"`
-	FinishedAt      *time.Time               `json:"finished_at,omitempty"`
-	HeartbeatAt     time.Time                `json:"heartbeat_at"`
-	Current         string                   `json:"current"`
-	GroupsTotal     int                      `json:"groups_total"`
-	GroupsDone      int                      `json:"groups_done"`
-	AccountsTotal   int                      `json:"accounts_total"`
-	AccountsDone    int                      `json:"accounts_done"`
-	Created         int                      `json:"created"`
-	Added           int                      `json:"added"`
-	Updated         int                      `json:"updated"`
-	Skipped         int                      `json:"skipped"`
-	Warnings        int                      `json:"warnings"`
-	Steps           []PricingSyncStep        `json:"steps"`
-	Details         []PricingSyncDetail      `json:"details"`
-	Catalog         map[string]any           `json:"catalog"`
-	ExchangeRate    *PricingSyncFXRate       `json:"exchange_rate,omitempty"`
-	RangeUpdates    []PricingSyncRangeUpdate `json:"range_updates,omitempty"`
+	Scope           *PricingSyncScope          `json:"scope,omitempty"`
+	ScopeOverridden bool                       `json:"scope_overridden,omitempty"`
+	ID              int64                      `json:"id"`
+	Trigger         string                     `json:"trigger"`
+	Preview         bool                       `json:"preview"`
+	Status          string                     `json:"status"`
+	StartedAt       time.Time                  `json:"started_at"`
+	FinishedAt      *time.Time                 `json:"finished_at,omitempty"`
+	HeartbeatAt     time.Time                  `json:"heartbeat_at"`
+	Current         string                     `json:"current"`
+	GroupsTotal     int                        `json:"groups_total"`
+	GroupsDone      int                        `json:"groups_done"`
+	AccountsTotal   int                        `json:"accounts_total"`
+	AccountsDone    int                        `json:"accounts_done"`
+	Created         int                        `json:"created"`
+	Added           int                        `json:"added"`
+	Updated         int                        `json:"updated"`
+	Removed         int                        `json:"removed"`
+	Skipped         int                        `json:"skipped"`
+	Warnings        int                        `json:"warnings"`
+	Steps           []PricingSyncStep          `json:"steps"`
+	Details         []PricingSyncDetail        `json:"details"`
+	Catalog         map[string]any             `json:"catalog"`
+	ExchangeRate    *PricingSyncFXRate         `json:"exchange_rate,omitempty"`
+	RangeUpdates    []PricingSyncRangeUpdate   `json:"range_updates,omitempty"`
+	Rebuilds        []PricingSyncRebuild       `json:"rebuilds,omitempty"`
+	ChannelCommits  []PricingSyncChannelCommit `json:"channel_commits,omitempty"`
 }
 
 type PricingSyncAccountSnapshot struct {
@@ -136,6 +139,12 @@ type PricingSyncApply struct {
 	GroupIDs          []int64
 	Pricing           []ChannelModelPricing
 	ManagedModels     []PricingSyncManagedModel
+	RemovedModels     []PricingSyncDetail
+	Before            []ChannelModelPricing
+	AccountStates     map[int64]map[int64]string
+	GroupStates       map[int64]time.Time
+	Rebuild           *PricingSyncRebuild
+	RebuildIndex      int
 }
 
 type PricingSyncRepository interface {
@@ -158,6 +167,10 @@ type PricingSyncRepository interface {
 
 type PricingSyncModelFetcher interface {
 	FetchUpstreamSupportedModels(context.Context, *Account) ([]string, error)
+}
+
+type pricingSyncCompleteModelFetcher interface {
+	FetchPricingSyncSupportedModels(context.Context, *Account) ([]string, error)
 }
 
 type PricingSyncService struct {
@@ -407,6 +420,11 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		return nil
 	}
 	finish := func(status string, err error) {
+		for i := range run.Rebuilds {
+			if run.Rebuilds[i].Status == "planned" || run.Rebuilds[i].Status == "checking" {
+				run.Rebuilds[i].Status = "not_written"
+			}
+		}
 		for i := range run.Details {
 			for j := range run.Details[i].Models {
 				d := &run.Details[i].Models[j]
@@ -425,7 +443,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		if !run.Preview {
 			for i := range run.Details {
 				d := &run.Details[i]
-				if d.Status == "planned_add" || d.Status == "planned_update" {
+				if d.Status == "planned_add" || d.Status == "planned_update" || d.Status == "planned_remove" {
 					d.Status = "skipped"
 					d.Message = "未写入此项变更，请查看对应渠道结果或重新执行"
 				}
@@ -517,6 +535,8 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				} else {
 					outScope = true
 				}
+			} else {
+				outScope = true // A disabled group still shares this channel's prices.
 			}
 		}
 		if !inScope {
@@ -548,15 +568,24 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		units = append(units, unit{groups: []*Group{g}})
 	}
 	accountsByGroup := map[int64][]Account{}
+	allAccountsByGroup := map[int64][]Account{}
+	blockedByGroup := map[int64][]PricingSyncCoverageAccount{}
 	uniqueAccounts := map[int64]bool{}
 	for _, u := range units {
 		for _, g := range u.groups {
 			run.GroupsTotal++
-			accounts, e := s.accounts.ListByGroup(ctx, g.ID)
+			var accounts []Account
+			var e error
+			if reader, ok := s.accounts.(PricingSyncAccountReader); ok {
+				accounts, e = reader.ListPricingSyncGroupAccounts(ctx, g.ID)
+			} else {
+				accounts, e = s.accounts.ListByGroup(ctx, g.ID)
+			}
 			if e != nil {
 				finish("failed", errors.New("读取分组账号失败，未写入渠道"))
 				return
 			}
+			allAccountsByGroup[g.ID] = accounts
 			for i := range accounts {
 				a := accounts[i]
 				skipReason := pricingSyncAccountScopeReason(&a, *run.Scope)
@@ -567,6 +596,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					skipReason = "账号平台与分组不匹配，本次未请求上游模型列表"
 				}
 				if skipReason != "" {
+					blockedByGroup[g.ID] = append(blockedByGroup[g.ID], PricingSyncCoverageAccount{GroupID: g.ID, AccountID: a.ID, Name: a.Name, Reason: skipReason})
 					add(PricingSyncDetail{Kind: "account", GroupID: g.ID, GroupName: g.Name, AccountID: a.ID, Name: a.Name, Platform: a.Platform, AccountType: a.Type, ConnectionType: pricingSyncConnection(&a), Status: "skipped", Message: skipReason})
 					continue
 				}
@@ -583,11 +613,13 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 	}
 	type discovered struct {
 		models  map[string]string
+		present map[string]bool
 		source  string
 		message string
 		checks  []PricingSyncModelDiagnostic
 	}
 	catalogs := map[int64]discovered{}
+	observedAccounts := map[int64]*Account{}
 	accountDetailIndex := map[string]int{}
 	for _, u := range units {
 		for _, g := range u.groups {
@@ -602,11 +634,21 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					run.Current = "获取模型：" + a.Name
 					_ = persist()
 					models, source, message, checks := s.discover(ctx, a, run.Preview)
-					if rangeMessage := s.syncDiscoveredRange(ctx, a, models, checks, c, run); rangeMessage != "" {
+					presentModels := map[string]bool{}
+					for model := range models {
+						presentModels[model] = true
+					}
+					for _, d := range checks {
+						if strings.Contains(d.Origin, "upstream") {
+							presentModels[d.Model] = true
+						}
+					}
+					if rangeMessage := s.syncDiscoveredRange(ctx, a, models, checks, c, run, source == "upstream"); rangeMessage != "" {
 						message += rangeMessage
 					}
-					data = discovered{models: models, source: source, message: message, checks: checks}
+					data = discovered{models: models, present: presentModels, source: source, message: message, checks: checks}
 					catalogs[a.ID] = data
+					observedAccounts[a.ID] = a
 					run.AccountsDone++
 				}
 				key := fmt.Sprintf("%d:%d", g.ID, a.ID)
@@ -711,11 +753,43 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				}
 			}
 		}
-		if len(candidates) == 0 {
-			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "skipped", Message: "本次筛选下没有可参与定价的账号模型，未修改渠道价格或限制模型开关"})
-			run.GroupsDone += len(u.groups)
-			continue
+		rebuild := PricingSyncRebuild{ChannelID: channelID, Name: name, Complete: true, Status: "checking", Message: "已完整获取所有关联账号的非空实时列表"}
+		present := map[string]bool{}
+		accountStates := map[int64]map[int64]string{}
+		groupStates := map[int64]time.Time{}
+		for _, g := range u.groups {
+			groupStates[g.ID] = g.UpdatedAt
+			accountStates[g.ID] = map[int64]string{}
+			rebuild.Blocked = append(rebuild.Blocked, blockedByGroup[g.ID]...)
+			if len(allAccountsByGroup[g.ID]) == 0 {
+				rebuild.Blocked = append(rebuild.Blocked, PricingSyncCoverageAccount{GroupID: g.ID, Reason: "分组无账号，无法判断模型已下架"})
+			}
+			for _, original := range allAccountsByGroup[g.ID] {
+				a := observedAccounts[original.ID]
+				if a == nil {
+					a = &original
+				}
+				accountStates[g.ID][a.ID] = PricingSyncAccountState(a)
+				data, found := catalogs[a.ID]
+				if !found {
+					continue
+				}
+				if data.source != "upstream" || strings.Contains(data.message, "未保存") {
+					rebuild.Blocked = append(rebuild.Blocked, PricingSyncCoverageAccount{GroupID: g.ID, AccountID: a.ID, Name: a.Name, Reason: "未取得非空实时列表或账号范围同步失败；历史与配置不能作为下架依据"})
+					continue
+				}
+				rebuild.Checked++
+				// Probe failures and group filters are not evidence of delisting.
+				for model := range data.present {
+					present[a.Platform+"\x00"+normalizeChannelPricingModelName(model)] = true
+				}
+			}
 		}
+		if len(rebuild.Blocked) > 0 {
+			rebuild.Complete = false
+			rebuild.Message = "检查不完整：保留无法确认已下架的旧价格；正常账号仍可新增或重算价格"
+		}
+		detailStart := len(run.Details)
 		prices := make([]ChannelModelPricing, 0, len(existing)+len(candidates))
 		for _, p := range existing {
 			for _, m := range p.Models {
@@ -748,6 +822,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			}
 			index, exists := indices[key]
 			if exists && !prices[index].AllowAutoPricing {
+				rebuild.Protected++
 				detail.Status = "skipped"
 				detail.Message = "该条定价未开启“允许自动任务覆盖”，保留现有价格；可在渠道价格设置中单独开启"
 				old := prices[index].Clone()
@@ -759,6 +834,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				continue
 			}
 			if pricingSyncLocked(c.LockedModels, model) {
+				rebuild.Protected++
 				detail.Status = "skipped"
 				detail.Message = "模型已手动锁定"
 				add(detail)
@@ -768,6 +844,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				continue
 			}
 			if exists && !c.UpdateExisting {
+				rebuild.Protected++
 				detail.Status = "skipped"
 				detail.Message = "保留已有模型定价"
 				add(detail)
@@ -816,8 +893,15 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			}
 			if e != nil {
 				detail.Status = "warning"
+				if exists {
+					old := prices[index].Clone()
+					detail.Before = &old
+				}
 				detail.PriceModel = priceModel
 				detail.Message = e.Error()
+				if exists {
+					detail.Message += "；上游仍提供该模型，保留现有定价"
+				}
 				add(detail)
 				for ref := range candidateAccounts[key] {
 					state := "no_price"
@@ -884,12 +968,47 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, "matched", "已匹配系统参考价，等待渠道保存")
 			}
 		}
+		for key := range candidates {
+			present[key] = true
+		}
+		prices, removalDetails := pricingSyncPrunePrices(prices, present, c, &rebuild)
+		for _, d := range removalDetails {
+			add(d)
+		}
+		rebuild.Status = "planned"
+		if !rebuild.Complete {
+			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: rebuild.Message})
+		}
+		run.Rebuilds = append(run.Rebuilds, rebuild)
+		rebuildIndex := len(run.Rebuilds) - 1
+		if len(candidates) == 0 && rebuild.Removed == 0 {
+			run.Rebuilds[rebuildIndex].Status = "not_written"
+			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "skipped", Message: "本次没有可参与定价的模型或可信删除项，未修改渠道价格或限制模型开关"})
+			run.GroupsDone += len(u.groups)
+			continue
+		}
+		if !rebuild.Complete && len(prices) == len(indices) {
+			hasChange := false
+			for _, d := range run.Details[detailStart:] {
+				if d.Status == "planned_add" || d.Status == "planned_update" {
+					hasChange = true
+				}
+			}
+			if !hasChange {
+				run.Rebuilds[rebuildIndex].Status = "not_written"
+				add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "skipped", Message: "未生成可写入变更且无法完成清理，保留原价格及限制模型设置"})
+				run.GroupsDone += len(u.groups)
+				continue
+			}
+		}
 		if len(prices) == 0 {
+			run.Rebuilds[rebuildIndex].Status = "not_written"
 			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: "等待账号、可用模型或明确参考价，未创建空渠道或开启空限制"})
 			run.GroupsDone += len(u.groups)
 			continue
 		}
 		if err := validateChannelConfig(prices, nil); err != nil {
+			run.Rebuilds[rebuildIndex].Status = "not_written"
 			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: "生成的模型定价未通过系统校验，原配置保留"})
 			for _, g := range u.groups {
 				finalizePricingSyncDiagnostics(run, []int64{g.ID}, "not_written", "渠道定价校验未通过，未写入本次变更")
@@ -898,7 +1017,15 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			continue
 		}
 		plan := PricingSyncApply{RunID: run.ID, Revision: c.Revision, ChannelID: channelID, Name: name, Pricing: prices}
-		for _, d := range run.Details {
+		plan.Before, plan.AccountStates, plan.GroupStates = existing, accountStates, groupStates
+		plan.Rebuild = &run.Rebuilds[rebuildIndex]
+		plan.RebuildIndex = rebuildIndex
+		for _, d := range removalDetails {
+			if d.Status == "planned_remove" {
+				plan.RemovedModels = append(plan.RemovedModels, d)
+			}
+		}
+		for _, d := range run.Details[detailStart:] {
 			if d.Kind == "model" && d.Name == name && (d.Status == "planned_add" || d.Status == "planned_update" || d.Status == "unchanged") {
 				if d.After != nil {
 					plan.ManagedModels = append(plan.ManagedModels, PricingSyncManagedModel{Platform: d.Platform, Model: normalizeChannelPricingModelName(d.Model), PriceModel: d.PriceModel, Source: d.Source, Fingerprint: pricingSyncFingerprint(*d.After)})
@@ -919,6 +1046,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		return
 	}
 	for _, plan := range plans {
+		plan.Rebuild = &run.Rebuilds[plan.RebuildIndex]
 		if err := check(); err != nil {
 			finish("cancelled", err)
 			return
@@ -934,6 +1062,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		} else {
 			id, err = s.repo.Apply(ctx, plan)
 			if err != nil {
+				plan.Rebuild.Status = "not_written"
 				add(PricingSyncDetail{Kind: "channel", Name: plan.Name, ChannelID: plan.ChannelID, Status: "failed", Message: "渠道保存失败或配置发生变化，原配置保留，请重试"})
 				finalizePricingSyncDiagnostics(run, plan.GroupIDs, "not_written", "渠道保存失败或配置已变化，未写入本次模型定价，请重试")
 				run.GroupsDone += len(plan.GroupIDs)
@@ -945,8 +1074,10 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			}
 		}
 		if run.Preview {
+			plan.Rebuild.Status = "preview"
 			finalizePricingSyncDiagnostics(run, plan.GroupIDs, "preview", "预览通过：将采用该模型的系统参考价；尚未写入，未验证实际调用")
 		} else {
+			plan.Rebuild.Status = "saved"
 			finalizePricingSyncDiagnostics(run, plan.GroupIDs, "ready", "已采用：定价已保存且渠道已开启限制模型；未验证实际调用")
 		}
 		if plan.ChannelID == 0 {
@@ -954,7 +1085,13 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		}
 		for i := range run.Details {
 			d := &run.Details[i]
-			if d.Name == plan.Name && d.Kind == "model" {
+			if d.ChannelID == plan.ChannelID && d.Name == plan.Name && d.Kind == "model" {
+				if d.Status == "planned_remove" {
+					run.Removed++
+					if !run.Preview {
+						d.Status = "removed"
+					}
+				}
 				if d.Status == "planned_add" {
 					run.Added++
 					if !run.Preview {
@@ -1153,11 +1290,18 @@ func (s *PricingSyncService) discover(ctx context.Context, a *Account, preview b
 	identity := pricingSyncIdentity(a)
 	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	ids, err := s.fetcher.FetchUpstreamSupportedModels(fetchCtx, a)
+	var ids []string
+	var err error
+	if fetcher, ok := s.fetcher.(pricingSyncCompleteModelFetcher); ok {
+		ids, err = fetcher.FetchPricingSyncSupportedModels(fetchCtx, a)
+	} else {
+		ids, err = s.fetcher.FetchUpstreamSupportedModels(fetchCtx, a)
+	}
+	ids = dedupeAndSortModelIDs(ids)
 	source := "upstream"
 	message := ""
 	if err != nil || len(ids) == 0 {
-		message = "实时模型列表不可用，保留原配置并尝试已配置模型或历史记录。"
+		message = "未取得完整非空的实时模型列表（请求失败、分页未取全或返回空列表），本轮不清理旧价，尝试已配置模型或历史记录。"
 		source = "configured"
 		if snapshot, e := s.repo.GetAccountSnapshot(ctx, a.ID, identity); e == nil && snapshot != nil {
 			ids = snapshot.Models
@@ -1168,6 +1312,12 @@ func (s *PricingSyncService) discover(ctx context.Context, a *Account, preview b
 		_ = s.repo.SaveAccountSnapshot(ctx, PricingSyncAccountSnapshot{AccountID: a.ID, Identity: identity, Models: ids, SyncedAt: time.Now()})
 	}
 	models := map[string]string{}
+	live := map[string]bool{}
+	if source == "upstream" {
+		for _, id := range ids {
+			live[strings.TrimSpace(id)] = true
+		}
+	}
 	checks := map[string]PricingSyncModelDiagnostic{}
 	inspect := func(id, target, origin string, enumerable bool) {
 		id = strings.TrimSpace(id)
@@ -1181,6 +1331,9 @@ func (s *PricingSyncService) discover(ctx context.Context, a *Account, preview b
 		switch {
 		case strings.ContainsAny(id, "*?") || strings.ContainsAny(target, "*?"):
 			d.Status, d.Reason = "account_filtered", "通配符规则无法枚举为具体模型，不自动生成定价"
+		case source == "upstream" && !live[target]:
+			d.Status, d.Reason = "upstream_missing", "本轮实时上游列表未提供该映射目标；配置保留供排查，不再作为模型存在或新增定价的依据"
+			delete(models, id)
 		case !enumerable:
 			d.Status, d.Reason = "account_filtered", "当前账号使用透传模式，此映射配置不参与模型枚举"
 		case a.IsOpenAIOAuthLike() && !isOpenAIOAuthServableModel(id):

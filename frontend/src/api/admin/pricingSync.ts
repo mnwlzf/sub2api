@@ -45,6 +45,15 @@ export interface PricingSyncDetail {
   name: string; platform?: string; account_type?: string; connection_type?: string; source?: string; model?: string
   price_model?: string; message: string; models?: PricingSyncModelDiagnostic[]; before?: Record<string, unknown>; after?: Record<string, unknown>; match?: PricingSyncMatchAudit
 }
+export interface PricingSyncRebuild {
+  channel_id: number; name: string; complete: boolean; status: string; checked: number
+  blocked?: { group_id: number; account_id: number; name: string; reason?: string }[]
+  message: string; removed: number; protected: number; undetermined: number
+}
+export interface PricingSyncChannelCommit {
+  channel_id: number; at: string; before: Record<string, unknown>[]; after: Record<string, unknown>[]
+  removed: PricingSyncDetail[]; rebuild: PricingSyncRebuild
+}
 export interface PricingSyncRun {
   scope?: PricingSyncScope
   scope_overridden?: boolean
@@ -52,6 +61,9 @@ export interface PricingSyncRun {
   finished_at?: string; heartbeat_at: string; current: string
   groups_total: number; groups_done: number; accounts_total: number; accounts_done: number
   created: number; added: number; updated: number; skipped: number; warnings: number
+  removed?: number
+  rebuilds?: PricingSyncRebuild[]
+  channel_commits?: PricingSyncChannelCommit[]
   exchange_rate?: PricingSyncFXRate
   steps: PricingSyncStep[]; details?: PricingSyncDetail[]; catalog?: Record<string, unknown>
 }

@@ -34,6 +34,7 @@ type pricingSyncTestAccounts struct {
 	byGroup     map[int64][]Account
 	rangeWrites int
 	rangeErr    error
+	rangePrunes int
 }
 
 func (r *pricingSyncTestAccounts) MergePricingSyncModels(_ context.Context, a *Account, additions map[string]string, _ int64, _ int64) error {
@@ -59,6 +60,27 @@ func (r *pricingSyncTestAccounts) MergePricingSyncModels(_ context.Context, a *A
 				}
 				credentials["model_mapping"] = mapping
 				accounts[i].Credentials = credentials
+				ApplyPricingSyncRange(&accounts[i], additions, false)
+			}
+		}
+		r.byGroup[group] = accounts
+	}
+	return nil
+}
+
+func (r *pricingSyncTestAccounts) ListPricingSyncGroupAccounts(_ context.Context, id int64) ([]Account, error) {
+	return r.byGroup[id], nil
+}
+
+func (r *pricingSyncTestAccounts) PrunePricingSyncModels(_ context.Context, a *Account, removals map[string]string, _, _ int64) error {
+	if r.rangeErr != nil {
+		return r.rangeErr
+	}
+	r.rangePrunes++
+	for group, accounts := range r.byGroup {
+		for i := range accounts {
+			if accounts[i].ID == a.ID {
+				ApplyPricingSyncRange(&accounts[i], removals, true)
 			}
 		}
 		r.byGroup[group] = accounts
@@ -78,11 +100,12 @@ type pricingSyncTestChannels struct {
 func (r *pricingSyncTestChannels) ListAll(context.Context) ([]Channel, error) { return r.channels, nil }
 
 type pricingSyncTestFetcher struct {
-	ids      map[int64][]string
-	failures map[int64]error
-	calls    []int64
-	probes   []string
-	probeErr error
+	ids              map[int64][]string
+	failures         map[int64]error
+	calls            []int64
+	probes           []string
+	probeErr         error
+	completeFailures map[int64]error
 }
 
 func (r *pricingSyncTestFetcher) ProbePricingSyncModel(_ context.Context, id int64, model string) error {
@@ -95,6 +118,14 @@ func (r *pricingSyncTestFetcher) FetchUpstreamSupportedModels(_ context.Context,
 	return r.ids[a.ID], r.failures[a.ID]
 }
 
+func (r *pricingSyncTestFetcher) FetchPricingSyncSupportedModels(ctx context.Context, a *Account) ([]string, error) {
+	if err := r.completeFailures[a.ID]; err != nil {
+		r.calls = append(r.calls, a.ID)
+		return nil, err
+	}
+	return r.FetchUpstreamSupportedModels(ctx, a)
+}
+
 type pricingSyncTestRepo struct {
 	PricingSyncRepository
 	channels *pricingSyncTestChannels
@@ -105,6 +136,7 @@ type pricingSyncTestRepo struct {
 	applyErr error
 	fx       *PricingSyncFXRate
 	fxWrites int
+	lastPlan PricingSyncApply
 }
 
 func (r *pricingSyncTestRepo) GetFXRate(context.Context) (*PricingSyncFXRate, error) {
@@ -134,6 +166,7 @@ func (r *pricingSyncTestRepo) ManagedModels(_ context.Context, id int64) (map[st
 	return r.managed[id], nil
 }
 func (r *pricingSyncTestRepo) Apply(_ context.Context, plan PricingSyncApply) (int64, error) {
+	r.lastPlan = plan
 	r.applies++
 	if r.applyErr != nil {
 		return 0, r.applyErr
@@ -154,6 +187,9 @@ func (r *pricingSyncTestRepo) Apply(_ context.Context, plan PricingSyncApply) (i
 	}
 	for _, m := range plan.ManagedModels {
 		r.managed[id][m.Platform+"\x00"+m.Model] = m
+	}
+	for _, d := range plan.RemovedModels {
+		delete(r.managed[id], d.Platform+"\x00"+normalizeChannelPricingModelName(d.Model))
 	}
 	return id, nil
 }

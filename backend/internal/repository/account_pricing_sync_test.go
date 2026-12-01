@@ -53,3 +53,34 @@ func TestPricingSyncRangeMergeFencedAndAuditedAtomically(t *testing.T) {
 		})
 	}
 }
+
+func TestPricingSyncRangePruneRequiresUnchangedCredentialsAndOwnership(t *testing.T) {
+	for _, affected := range []int64{0, 1} {
+		t.Run(map[int64]string{0: "changed", 1: "removed"}[affected], func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			defer client.Close()
+			repo := newAccountRepositoryWithSQL(client, db, nil)
+			mock.ExpectBegin()
+			mock.ExpectQuery("SELECT revision FROM model_pricing_sync_config").WithArgs(int64(2)).WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(2))
+			// SQL checks both exact credentials and the owned mapping values before
+			// removal; a changed value produces zero rows and rolls back the audit.
+			mock.ExpectExec(`UPDATE accounts SET credentials=jsonb_set.*extra->'pricing_sync_managed_models' @>`).WithArgs(sqlmock.AnyArg(), int64(7), `{"model_mapping":{"gone":"gone","manual":"manual"}}`, `{"gone":"gone"}`, int64(8), int64(2), "deepseek", "apikey", nil).WillReturnResult(sqlmock.NewResult(0, affected))
+			if affected == 0 {
+				mock.ExpectRollback()
+			} else {
+				mock.ExpectExec("UPDATE model_pricing_sync_runs SET result=jsonb_set").WithArgs(sqlmock.AnyArg(), int64(8)).WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec("INSERT INTO scheduler_outbox").WillReturnResult(sqlmock.NewResult(1, 1))
+				mock.ExpectCommit()
+			}
+			err = repo.PrunePricingSyncModels(context.Background(), &service.Account{ID: 7, Platform: "deepseek", Type: "apikey", Credentials: map[string]any{"model_mapping": map[string]any{"gone": "gone", "manual": "manual"}}, Extra: map[string]any{service.PricingSyncManagedRangeKey: map[string]any{"gone": "gone"}}}, map[string]string{"gone": "gone"}, 8, 2)
+			if affected == 0 {
+				require.ErrorIs(t, err, service.ErrPricingSyncConflict)
+			} else {
+				require.NoError(t, err)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}

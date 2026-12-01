@@ -278,7 +278,7 @@ func (r *pricingSyncRepository) SaveRun(ctx context.Context, run *service.Pricin
 	if err != nil {
 		return err
 	}
-	result, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_runs SET result=$1,status=$2,finished_at=$3 WHERE id=$4 AND status='running' AND heartbeat_at >= NOW()-INTERVAL '2 minutes'`, raw, run.Status, run.FinishedAt, run.ID)
+	result, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_runs SET result=$1::jsonb || jsonb_build_object('channel_commits',COALESCE(result->'channel_commits','[]'::jsonb),'range_updates',COALESCE(result->'range_updates','[]'::jsonb)),status=$2,finished_at=$3 WHERE id=$4 AND status='running' AND heartbeat_at >= NOW()-INTERVAL '2 minutes'`, raw, run.Status, run.FinishedAt, run.ID)
 	if err != nil {
 		return err
 	}
@@ -319,6 +319,27 @@ func scanPricingSyncRun(scanner interface{ Scan(...any) error }) (*service.Prici
 	if err := json.Unmarshal(raw, &run); err != nil {
 		return nil, err
 	}
+	// A crash after COMMIT must still expose the transaction's deletions.
+	committedRemovals := 0
+	for _, commit := range run.ChannelCommits {
+		committedRemovals += len(commit.Removed)
+		for i := range run.Details {
+			d := &run.Details[i]
+			for _, removed := range commit.Removed {
+				if d.Kind == "model" && d.ChannelID == commit.ChannelID && d.Platform == removed.Platform && d.Model == removed.Model {
+					d.Status = "removed"
+				}
+			}
+		}
+		for i := range run.Rebuilds {
+			if run.Rebuilds[i].ChannelID == commit.ChannelID {
+				run.Rebuilds[i].Status = "saved"
+			}
+		}
+	}
+	if committedRemovals > run.Removed {
+		run.Removed = committedRemovals
+	}
 	run.Status = status
 	run.FinishedAt = finished
 	run.HeartbeatAt = heartbeat
@@ -338,7 +359,7 @@ func (r *pricingSyncRepository) GetRun(ctx context.Context, id int64) (*service.
 }
 
 func (r *pricingSyncRepository) ListRuns(ctx context.Context) ([]service.PricingSyncRun, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT result-'details',status,finished_at,heartbeat_at FROM model_pricing_sync_runs ORDER BY id DESC LIMIT 100`)
+	rows, err := r.db.QueryContext(ctx, `SELECT result-'details'-'channel_commits',status,finished_at,heartbeat_at FROM model_pricing_sync_runs ORDER BY id DESC LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
@@ -481,6 +502,11 @@ func (r *pricingSyncRepository) Apply(ctx context.Context, plan service.PricingS
 	if !sameGroups {
 		return 0, service.ErrPricingSyncConflict
 	}
+	if len(plan.RemovedModels) > 0 {
+		if err = checkPricingSyncRemovalSnapshot(ctx, tx, plan); err != nil {
+			return 0, err
+		}
+	}
 
 	if len(plan.Pricing) == 0 {
 		return 0, fmt.Errorf("cannot publish an empty model price list")
@@ -491,6 +517,11 @@ func (r *pricingSyncRepository) Apply(ctx context.Context, plan service.PricingS
 	for _, managed := range plan.ManagedModels {
 		_, err = tx.ExecContext(ctx, `INSERT INTO model_pricing_sync_managed_models(channel_id,platform,model,price_model,source,price_fingerprint,updated_at) VALUES($1,$2,$3,$4,$5,$6,NOW()) ON CONFLICT(channel_id,platform,model) DO UPDATE SET price_model=EXCLUDED.price_model,source=EXCLUDED.source,price_fingerprint=EXCLUDED.price_fingerprint,updated_at=NOW()`, id, managed.Platform, managed.Model, managed.PriceModel, managed.Source, managed.Fingerprint)
 		if err != nil {
+			return 0, err
+		}
+	}
+	if len(plan.RemovedModels) > 0 {
+		if err = recordPricingSyncRemoval(ctx, tx, id, plan); err != nil {
 			return 0, err
 		}
 	}
