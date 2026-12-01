@@ -44,12 +44,21 @@ export interface PricingSyncDetail {
   price_model?: string; message: string; models?: PricingSyncModelDiagnostic[]; before?: Record<string, unknown>; after?: Record<string, unknown>; match?: PricingSyncMatchAudit
 }
 export interface PricingSyncRun {
+  scope?: PricingSyncScope
+  scope_overridden?: boolean
   id: number; trigger: string; preview: boolean; status: string; started_at: string
   finished_at?: string; heartbeat_at: string; current: string
   groups_total: number; groups_done: number; accounts_total: number; accounts_done: number
   created: number; added: number; updated: number; skipped: number; warnings: number
   exchange_rate?: PricingSyncFXRate
   steps: PricingSyncStep[]; details?: PricingSyncDetail[]; catalog?: Record<string, unknown>
+}
+
+export interface PricingSyncScope {
+  group_ids: number[]
+  platforms: string[]
+  account_types: string[]
+  connection_types: string[]
 }
 
 export const pricingSyncAPI = {
@@ -60,7 +69,7 @@ export const pricingSyncAPI = {
   async saveConfig(value: PricingSyncConfig) { return (await apiClient.put<PricingSyncConfig>('/admin/pricing-sync/config', value)).data },
   async listRuns() { return (await apiClient.get<PricingSyncRun[]>('/admin/pricing-sync/runs')).data },
   async getRun(id: number) { return (await apiClient.get<PricingSyncRun>(`/admin/pricing-sync/runs/${id}`)).data },
-  async run() { return (await apiClient.post<PricingSyncRun>('/admin/pricing-sync/run')).data },
-  async preview() { return (await apiClient.post<PricingSyncRun>('/admin/pricing-sync/preview')).data },
+  async run(scope?: PricingSyncScope) { return (await apiClient.post<PricingSyncRun>('/admin/pricing-sync/run', scope ? { scope } : {})).data },
+  async preview(scope?: PricingSyncScope) { return (await apiClient.post<PricingSyncRun>('/admin/pricing-sync/preview', scope ? { scope } : {})).data },
   async cancel(id: number) { return (await apiClient.post(`/admin/pricing-sync/runs/${id}/cancel`)).data },
 }

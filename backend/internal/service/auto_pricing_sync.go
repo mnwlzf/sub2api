@@ -86,28 +86,30 @@ type PricingSyncModelDiagnostic struct {
 }
 
 type PricingSyncRun struct {
-	ID            int64                    `json:"id"`
-	Trigger       string                   `json:"trigger"`
-	Preview       bool                     `json:"preview"`
-	Status        string                   `json:"status"`
-	StartedAt     time.Time                `json:"started_at"`
-	FinishedAt    *time.Time               `json:"finished_at,omitempty"`
-	HeartbeatAt   time.Time                `json:"heartbeat_at"`
-	Current       string                   `json:"current"`
-	GroupsTotal   int                      `json:"groups_total"`
-	GroupsDone    int                      `json:"groups_done"`
-	AccountsTotal int                      `json:"accounts_total"`
-	AccountsDone  int                      `json:"accounts_done"`
-	Created       int                      `json:"created"`
-	Added         int                      `json:"added"`
-	Updated       int                      `json:"updated"`
-	Skipped       int                      `json:"skipped"`
-	Warnings      int                      `json:"warnings"`
-	Steps         []PricingSyncStep        `json:"steps"`
-	Details       []PricingSyncDetail      `json:"details"`
-	Catalog       map[string]any           `json:"catalog"`
-	ExchangeRate  *PricingSyncFXRate       `json:"exchange_rate,omitempty"`
-	RangeUpdates  []PricingSyncRangeUpdate `json:"range_updates,omitempty"`
+	Scope           *PricingSyncScope        `json:"scope,omitempty"`
+	ScopeOverridden bool                     `json:"scope_overridden,omitempty"`
+	ID              int64                    `json:"id"`
+	Trigger         string                   `json:"trigger"`
+	Preview         bool                     `json:"preview"`
+	Status          string                   `json:"status"`
+	StartedAt       time.Time                `json:"started_at"`
+	FinishedAt      *time.Time               `json:"finished_at,omitempty"`
+	HeartbeatAt     time.Time                `json:"heartbeat_at"`
+	Current         string                   `json:"current"`
+	GroupsTotal     int                      `json:"groups_total"`
+	GroupsDone      int                      `json:"groups_done"`
+	AccountsTotal   int                      `json:"accounts_total"`
+	AccountsDone    int                      `json:"accounts_done"`
+	Created         int                      `json:"created"`
+	Added           int                      `json:"added"`
+	Updated         int                      `json:"updated"`
+	Skipped         int                      `json:"skipped"`
+	Warnings        int                      `json:"warnings"`
+	Steps           []PricingSyncStep        `json:"steps"`
+	Details         []PricingSyncDetail      `json:"details"`
+	Catalog         map[string]any           `json:"catalog"`
+	ExchangeRate    *PricingSyncFXRate       `json:"exchange_rate,omitempty"`
+	RangeUpdates    []PricingSyncRangeUpdate `json:"range_updates,omitempty"`
 }
 
 type PricingSyncAccountSnapshot struct {
@@ -139,7 +141,7 @@ type PricingSyncApply struct {
 type PricingSyncRepository interface {
 	GetConfig(context.Context) (PricingSyncConfig, error)
 	SaveConfig(context.Context, PricingSyncConfig) (PricingSyncConfig, error)
-	StartRun(context.Context, string, bool, bool) (*PricingSyncRun, PricingSyncConfig, error)
+	StartRun(context.Context, string, bool, bool, ...*PricingSyncScope) (*PricingSyncRun, PricingSyncConfig, error)
 	SaveRun(context.Context, *PricingSyncRun) error
 	Heartbeat(context.Context, int64) error
 	ListRuns(context.Context) ([]PricingSyncRun, error)
@@ -299,13 +301,21 @@ func (s *PricingSyncService) SaveConfig(ctx context.Context, c PricingSyncConfig
 	return s.repo.SaveConfig(ctx, c)
 }
 
-func (s *PricingSyncService) Launch(ctx context.Context, trigger string, preview, scheduled bool) (*PricingSyncRun, error) {
+func (s *PricingSyncService) Launch(ctx context.Context, trigger string, preview, scheduled bool, scopes ...*PricingSyncScope) (*PricingSyncRun, error) {
+	var scope *PricingSyncScope
+	if len(scopes) > 0 && scopes[0] != nil {
+		value, err := s.validateRunScope(ctx, *scopes[0])
+		if err != nil {
+			return nil, err
+		}
+		scope = &value
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, infraerrors.Conflict("PRICING_SYNC_STOPPED", "服务正在关闭")
 	}
-	run, c, err := s.repo.StartRun(ctx, trigger, preview, scheduled)
+	run, c, err := s.repo.StartRun(ctx, trigger, preview, scheduled, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -325,6 +335,11 @@ func pricingSyncSteps() []PricingSyncStep {
 }
 
 func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
+	if run.Scope == nil {
+		scope := PricingSyncScopeFromConfig(c)
+		run.Scope = &scope
+	}
+	c.GroupIDs, c.Platforms = run.Scope.GroupIDs, run.Scope.Platforms
 	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Hour)
 	defer cancel()
 	done := make(chan struct{})
@@ -539,7 +554,10 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			}
 			for i := range accounts {
 				a := accounts[i]
-				skipReason := pricingSyncAccountSkipReason(&a)
+				skipReason := pricingSyncAccountScopeReason(&a, *run.Scope)
+				if skipReason == "" {
+					skipReason = pricingSyncAccountSkipReason(&a)
+				}
 				if skipReason == "" && !accountMatchesAvailableModelPlatform(&a, g.Platform) {
 					skipReason = "账号平台与分组不匹配，本次未请求上游模型列表"
 				}
@@ -687,6 +705,11 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					setPricingSyncModelDiagnostic(run, accountDetailIndex, g.ID, a.ID, public, "checking", "通过账号映射和分组范围，正在匹配系统参考价")
 				}
 			}
+		}
+		if len(candidates) == 0 {
+			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "skipped", Message: "本次筛选下没有可参与定价的账号模型，未修改渠道价格或限制模型开关"})
+			run.GroupsDone += len(u.groups)
+			continue
 		}
 		prices := make([]ChannelModelPricing, 0, len(existing)+len(candidates))
 		for _, p := range existing {

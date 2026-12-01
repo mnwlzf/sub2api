@@ -90,7 +90,7 @@ func (r *pricingSyncRepository) SaveConfig(ctx context.Context, c service.Pricin
 	return c, tx.Commit()
 }
 
-func (r *pricingSyncRepository) StartRun(ctx context.Context, trigger string, preview, scheduled bool) (*service.PricingSyncRun, service.PricingSyncConfig, error) {
+func (r *pricingSyncRepository) StartRun(ctx context.Context, trigger string, preview, scheduled bool, scopes ...*service.PricingSyncScope) (*service.PricingSyncRun, service.PricingSyncConfig, error) {
 	c := service.DefaultPricingSyncConfig()
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -122,6 +122,12 @@ func (r *pricingSyncRepository) StartRun(ctx context.Context, trigger string, pr
 		return nil, c, service.ErrPricingSyncBusy
 	}
 	run := &service.PricingSyncRun{Trigger: trigger, Preview: preview, Status: "running", StartedAt: time.Now(), HeartbeatAt: time.Now(), Current: "queued", Steps: []service.PricingSyncStep{}, Details: []service.PricingSyncDetail{}}
+	scope := service.PricingSyncScopeFromConfig(c)
+	if len(scopes) > 0 && scopes[0] != nil {
+		scope = *scopes[0]
+		run.ScopeOverridden = true
+	}
+	run.Scope = &scope
 	err = tx.QueryRowContext(ctx, `INSERT INTO model_pricing_sync_runs (preview) VALUES($1) RETURNING id,started_at,heartbeat_at`, preview).Scan(&run.ID, &run.StartedAt, &run.HeartbeatAt)
 	if err != nil {
 		return nil, c, err
@@ -252,12 +258,22 @@ func (r *pricingSyncRepository) Apply(ctx context.Context, plan service.PricingS
 		return 0, service.ErrPricingSyncConflict
 	}
 	var allowed bool
-	err = tx.QueryRowContext(ctx, `SELECT status='running' AND NOT preview AND NOT cancel_requested AND heartbeat_at>=NOW()-INTERVAL '2 minutes' FROM model_pricing_sync_runs WHERE id=$1 FOR UPDATE`, plan.RunID).Scan(&allowed)
+	var scopeJSON []byte
+	err = tx.QueryRowContext(ctx, `SELECT status='running' AND NOT preview AND NOT cancel_requested AND heartbeat_at>=NOW()-INTERVAL '2 minutes',result->'scope' FROM model_pricing_sync_runs WHERE id=$1 FOR UPDATE`, plan.RunID).Scan(&allowed, &scopeJSON)
 	if err != nil {
 		return 0, err
 	}
 	if !allowed {
 		return 0, service.ErrPricingSyncConflict
+	}
+	// Fence writes against the scope stored with this run, not today's saved
+	// schedule: a manual run may deliberately target different groups/platforms.
+	if len(scopeJSON) > 0 && string(scopeJSON) != "null" {
+		var scope service.PricingSyncScope
+		if err := json.Unmarshal(scopeJSON, &scope); err != nil {
+			return 0, err
+		}
+		c.GroupIDs, c.Platforms = scope.GroupIDs, scope.Platforms
 	}
 	id := plan.ChannelID
 	if id == 0 {

@@ -20,6 +20,14 @@ type pricingSyncTestGroups struct {
 }
 
 func (r *pricingSyncTestGroups) ListActive(context.Context) ([]Group, error) { return r.groups, nil }
+func (r *pricingSyncTestGroups) GetByIDLite(_ context.Context, id int64) (*Group, error) {
+	for i := range r.groups {
+		if r.groups[i].ID == id {
+			return &r.groups[i], nil
+		}
+	}
+	return nil, errors.New("group not found")
+}
 
 type pricingSyncTestAccounts struct {
 	AccountRepository
@@ -474,7 +482,7 @@ type pricingSyncTickRepo struct {
 func (r *pricingSyncTickRepo) GetConfig(context.Context) (PricingSyncConfig, error) {
 	return r.config, nil
 }
-func (r *pricingSyncTickRepo) StartRun(_ context.Context, trigger string, _, _ bool) (*PricingSyncRun, PricingSyncConfig, error) {
+func (r *pricingSyncTickRepo) StartRun(_ context.Context, trigger string, _, _ bool, _ ...*PricingSyncScope) (*PricingSyncRun, PricingSyncConfig, error) {
 	r.triggers = append(r.triggers, trigger)
 	return nil, r.config, ErrPricingSyncBusy
 }

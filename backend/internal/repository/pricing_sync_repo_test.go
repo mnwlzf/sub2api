@@ -50,6 +50,28 @@ func TestPricingSyncRepositorySerializesConcurrentRuns(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestPricingSyncRepositoryPersistsTemporaryScopeWithoutSavingTaskSettings(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	c := service.DefaultPricingSyncConfig()
+	c.GroupIDs = []int64{9}
+	scope := &service.PricingSyncScope{GroupIDs: []int64{1, 2}, Platforms: []string{"openai"}, AccountTypes: []string{"apikey"}, ConnectionTypes: []string{"relay_api"}}
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(pricingSyncConfigRow(c))
+	mock.ExpectExec(`UPDATE model_pricing_sync_runs SET status='interrupted'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`INSERT INTO model_pricing_sync_runs`).WithArgs(true).WillReturnRows(sqlmock.NewRows([]string{"id", "started_at", "heartbeat_at"}).AddRow(10, time.Now(), time.Now()))
+	mock.ExpectExec(`UPDATE model_pricing_sync_runs SET result=`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	run, saved, err := (&pricingSyncRepository{db: db}).StartRun(context.Background(), "preview", true, false, scope)
+	require.NoError(t, err)
+	require.Equal(t, scope, run.Scope)
+	require.True(t, run.ScopeOverridden)
+	require.Equal(t, []int64{9}, saved.GroupIDs)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestPricingSyncRepositoryRejectsStaleConfigBeforeSavingChannel(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
@@ -76,7 +98,7 @@ func TestPricingSyncRepositoryRejectsConcurrentChannelEditBeforeReplacingPrices(
 	c.Revision = 2
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(pricingSyncConfigRow(c))
-	mock.ExpectQuery(`SELECT status='running'`).WithArgs(int64(1)).WillReturnRows(sqlmock.NewRows([]string{"allowed"}).AddRow(true))
+	mock.ExpectQuery(`SELECT status='running'`).WithArgs(int64(1)).WillReturnRows(sqlmock.NewRows([]string{"allowed", "scope"}).AddRow(true, nil))
 	mock.ExpectQuery(`SELECT updated_at,status FROM channels`).WithArgs(int64(5)).WillReturnRows(sqlmock.NewRows([]string{"updated_at", "status"}).AddRow(time.Now(), service.StatusActive))
 	mock.ExpectRollback()
 	_, err = repo.Apply(context.Background(), service.PricingSyncApply{RunID: 1, Revision: 2, ChannelID: 5, ExpectedUpdatedAt: time.Now().Add(-time.Hour)})
@@ -94,7 +116,7 @@ func TestPricingSyncRepositoryRollsBackRestrictionWhenPriceWriteFails(t *testing
 	now := time.Now()
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(pricingSyncConfigRow(c))
-	mock.ExpectQuery(`SELECT status='running'`).WillReturnRows(sqlmock.NewRows([]string{"allowed"}).AddRow(true))
+	mock.ExpectQuery(`SELECT status='running'`).WillReturnRows(sqlmock.NewRows([]string{"allowed", "scope"}).AddRow(true, nil))
 	mock.ExpectQuery(`SELECT updated_at,status FROM channels`).WillReturnRows(sqlmock.NewRows([]string{"updated_at", "status"}).AddRow(now, service.StatusActive))
 	mock.ExpectExec(`UPDATE channels SET restrict_models=TRUE`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT id,platform FROM groups`).WillReturnRows(sqlmock.NewRows([]string{"id", "platform"}).AddRow(int64(1), service.PlatformOpenAI))
@@ -116,9 +138,34 @@ func TestPricingSyncRepositoryRejectsCancelledRunBeforeChannelWrite(t *testing.T
 	c.Enabled = true
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(pricingSyncConfigRow(c))
-	mock.ExpectQuery(`SELECT status='running'`).WillReturnRows(sqlmock.NewRows([]string{"allowed"}).AddRow(false))
+	mock.ExpectQuery(`SELECT status='running'`).WillReturnRows(sqlmock.NewRows([]string{"allowed", "scope"}).AddRow(false, nil))
 	mock.ExpectRollback()
 	_, err = repo.Apply(context.Background(), service.PricingSyncApply{RunID: 1, ChannelID: 5})
 	require.ErrorIs(t, err, service.ErrPricingSyncConflict)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestPricingSyncRepositoryUsesRecordedScopeForApplyInsteadOfSavedSchedule(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	c := service.DefaultPricingSyncConfig()
+	c.Enabled = true
+	c.GroupIDs, c.Platforms = []int64{9}, []string{"anthropic"}
+	scope, err := json.Marshal(service.PricingSyncScope{GroupIDs: []int64{1}, Platforms: []string{"openai"}})
+	require.NoError(t, err)
+	now := time.Now()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(pricingSyncConfigRow(c))
+	mock.ExpectQuery(`SELECT status='running'`).WillReturnRows(sqlmock.NewRows([]string{"allowed", "scope"}).AddRow(true, scope))
+	mock.ExpectQuery(`SELECT updated_at,status FROM channels`).WillReturnRows(sqlmock.NewRows([]string{"updated_at", "status"}).AddRow(now, service.StatusActive))
+	mock.ExpectExec(`UPDATE channels SET restrict_models=TRUE`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT id,platform FROM groups`).WillReturnRows(sqlmock.NewRows([]string{"id", "platform"}).AddRow(int64(1), service.PlatformOpenAI))
+	mock.ExpectQuery(`SELECT ARRAY`).WillReturnRows(sqlmock.NewRows([]string{"same"}).AddRow(true))
+	// Reaching the price write proves both dimensions used the run's snapshot.
+	mock.ExpectExec(`DELETE FROM channel_model_pricing`).WillReturnError(errors.New("reached price write"))
+	mock.ExpectRollback()
+	_, err = (&pricingSyncRepository{db: db}).Apply(context.Background(), service.PricingSyncApply{RunID: 1, ChannelID: 5, ExpectedUpdatedAt: now, GroupIDs: []int64{1}, Pricing: []service.ChannelModelPricing{{Platform: service.PlatformOpenAI, Models: []string{"test-model"}}}})
+	require.ErrorContains(t, err, "reached price write")
 	require.NoError(t, mock.ExpectationsWereMet())
 }

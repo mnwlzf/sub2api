@@ -1,5 +1,17 @@
 export default {
   pricingSync: {
+    runScope: {
+      title: '本次执行范围', previewTitle: '选择范围并预览', runTitle: '选择范围并同步',
+      intro: '每次运行都可以选择临时范围。预览与同步使用相同筛选方式；定时任务继续使用已保存的任务范围。',
+      saved: '沿用任务设置', savedHint: '使用已保存的分组和平台，认证形式和连接类型不限。',
+      custom: '自定义本次范围', customHint: '多选分组、平台、认证形式和连接类型，仅对本次执行生效。',
+      authentication: '账号认证形式', connection: '账号连接类型', all: '不限', effective: '即将执行的范围', recorded: '所选批次的执行范围',
+      conflictingTypes: '当前认证形式与连接类型没有交集，请调整其中一项。例如 OAuth 账号对应“官方 OAuth”；API Key 账号可选择“官方 API”或“自定义 / 中转 API”。',
+      intersection: '同一维度内任意命中，不同维度需同时满足。分组平台用于筛选分组；账号还需符合该分组的平台规则。未选中或不可调度的账号只记录跳过原因，不获取模型、不探活。',
+      safety: '认证与连接类型决定哪些账号参与模型发现。渠道价卡由关联账号共享，更新同一价卡也会影响使用它的其他账号；已有价格不会因筛选而删除。一个渠道关联多个启用分组时，必须将它们全部选中才可更新，原因会在结果中说明。',
+      legacy: '此历史批次未保存执行范围，无法根据当前设置还原当时的筛选条件。', removeGroup: '移除分组 {name}',
+      types: { oauth: 'OAuth', apikey: 'API Key', 'setup-token': 'Setup Token', upstream: '上游平台账号', bedrock: 'AWS Bedrock', service_account: 'Service Account' },
+    },
     redesign: { groupSearch: '搜索分组名称或编号…', workspace: '工作空间', selectedCount: '已选 {count} 个分组', tipTitle: '排查从账号开始', tip: '模型缺失先看账号诊断，金额有疑问再看匹配追溯。页面自动刷新会保留当前分类。', policyTitle: '价格如何生成', policyIntro: '这里说明计算规则。每个模型的实际来源、使用汇率与结果，在“匹配追溯 → 计算与峰谷”中查看。', referenceTitle: '匹配参考价格', referenceHint: '先精确匹配模型全名，未命中时由已启用的 AI 选择系统现有价格卡，保留完整判断依据。', convertTitle: '按模型归属换算', convertHint: '国产模型以官方美元参考价乘有效汇率，转换为平台余额单价；同一轮任务采用同一汇率。', scheduleTitle: '生成时段价格', scheduleHint: 'DeepSeek 带入系统默认峰谷规则；其他模型不新增自动时段规则。最终写入取决于价卡覆盖权限。', exchangeScope: '按模型厂商识别，适用于官方与中转账号', rateFormula: '有效换算倍率', scheduleTimezone: '北京时间 · 仅工作日 · 每百万 Token', manageCards: '管理渠道价卡', protectedSummary: '保留当前金额。任务不会覆盖，原因仍会记录。', allowedSummary: '按参考价重新计算。任务更新开关与模型锁定仍优先生效。', billingPriority: '计费优先级与更新边界', actionBlockedDirty: '设置尚未保存，请先保存设置后再运行。', actionBlockedDisabled: '自动同步未启用；可先预览，或在任务设置中开启并保存。', saveScope: '设置保存后生效', savedState: '所有设置已保存', removeCard: '删除此条定价', allPrices: '金额单位：每百万 Token', detailHint: '先查看处理结果；计算、调用记录和原始资料按需切换。' },
     overwrite: { title: '允许自动任务覆盖价格', allowed: '允许覆盖', protected: '手动保护', cardScope: '仅影响此价卡 · 保存渠道后生效', balanceUnit: '余额单位/百万 Token', allowedHint: '自动任务可按最新参考价和汇率重新计算。', protectedHint: '保持当前单价，自动任务只记录跳过原因。' },
     calculation: { unavailable: '此记录没有汇率换算信息：该模型无需换算，或该记录来自升级前的历史。', title: '本次定价计算与来源', auditModel: '按 {model} 生成的候选价格', manufacturer: '模型归属', noConversion: '未换算', factor: '采用换算倍率', actualRate: '实际汇率：', rateSource: '汇率来源', formula: '原始官方参考价 × 采用倍率 = 换算后单价', priceFlow: '单价换算明细', item: '计费项', originalShort: '原始价格 · USD', finalShort: '换算结果 · 余额单位', perMillion: '每百万 Token', baseOnly: '基础价格', hasPeak: '含峰谷时段', offPeak: '低谷 / 基础价', peakTitle: '峰谷价格预览', peakSubtitle: '系统默认规则仅在高峰时段生效', peak: '高峰价格 · ×2', multiplierHint: '原始参考价与换算结果均保留在审计记录中；高峰价由同一基础价乘以系统倍率得出，不会再次叠加系统默认倍率；实际扣费仍受分组／用户倍率等既有规则影响。', fetched: '汇率获取时间' },

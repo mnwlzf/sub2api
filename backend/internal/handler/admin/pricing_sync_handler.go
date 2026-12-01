@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"errors"
+	"io"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -61,15 +63,24 @@ func (h *PricingSyncHandler) GetRun(c *gin.Context) {
 	response.Success(c, run)
 }
 func (h *PricingSyncHandler) Run(c *gin.Context) {
-	run, err := h.service.Launch(c.Request.Context(), "manual", false, false)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	response.Success(c, run)
+	h.launch(c, false)
 }
 func (h *PricingSyncHandler) Preview(c *gin.Context) {
-	run, err := h.service.Launch(c.Request.Context(), "preview", true, false)
+	h.launch(c, true)
+}
+func (h *PricingSyncHandler) launch(c *gin.Context, preview bool) {
+	var input struct {
+		Scope *service.PricingSyncScope `json:"scope"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil && !errors.Is(err, io.EOF) {
+		response.BadRequest(c, "本次执行范围格式无效")
+		return
+	}
+	trigger := "manual"
+	if preview {
+		trigger = "preview"
+	}
+	run, err := h.service.Launch(c.Request.Context(), trigger, preview, false, input.Scope)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

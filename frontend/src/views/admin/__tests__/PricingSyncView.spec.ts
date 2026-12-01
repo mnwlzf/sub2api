@@ -14,6 +14,7 @@ const config = () => ({ enabled: false, interval_minutes: 360, group_ids: [], pl
 const run = (status = 'completed') => ({ id: 7, trigger: 'manual', preview: false, status, started_at: '2026-11-30T10:00:00Z', finished_at: status === 'running' ? undefined : '2026-11-30T10:01:00Z', heartbeat_at: new Date().toISOString(), current: '获取模型：OAuth account', groups_total: 2, groups_done: status === 'running' ? 0 : 2, accounts_total: 2, accounts_done: 1, created: 1, added: 1, updated: 0, warnings: 0, skipped: 0, steps: [{ key: 'discover', status: 'running', message: 'OAuth manifest' }], details: [{ kind: 'account', group_id: 1, group_name: 'OAuth group', account_id: 11, name: 'OAuth account', platform: 'openai', connection_type: 'official_oauth', status: 'success', source: 'upstream', message: 'OAuth manifest', models: [{ model: 'model-a', origin: 'upstream', status: 'ready', reason: '已保存价格' }, { model: 'model-b', price_model: 'internal-b', origin: 'upstream', status: 'skipped', reason: '未通过分组模型白名单' }, { model: 'model-c', origin: 'upstream', status: 'no_price', reason: '未匹配到系统参考价' }] }, { kind: 'model', name: 'Relay group', model: 'public-model', price_model: 'official-model', status: 'added', source: 'catalog', message: 'price matched', after: { input_price: 0.000001, output_price: 0.000002 } }] })
 const mountView = () => mount(PricingSyncView, { global: { stubs: { AppLayout: defineComponent({ template: '<main><slot /></main>' }) } } })
 function button(wrapper: ReturnType<typeof mountView>, key: string) { return wrapper.findAll('button').find(item => item.text() === `admin.pricingSync.${key}`)! }
+async function confirmRun() { document.body.querySelector<HTMLButtonElement>('[data-testid="confirm-run"]')!.click(); await flushPromises() }
 
 describe('PricingSyncView', () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.getGroups.mockResolvedValue([{ id: 1, name: 'OAuth group', platform: 'openai', status: 'active' }, { id: 2, name: 'Relay group', platform: 'anthropic', status: 'active' }]); mocks.listAccounts.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 }); mocks.getConfig.mockResolvedValue(config()); mocks.listRuns.mockResolvedValue([]); mocks.getRun.mockResolvedValue(run()); mocks.preview.mockResolvedValue({ ...run(), preview: true }); mocks.saveConfig.mockImplementation(async value => ({ ...value, revision: value.revision + 1 })); mocks.run.mockResolvedValue(run()); mocks.cancel.mockResolvedValue({}) })
@@ -31,6 +32,8 @@ describe('PricingSyncView', () => {
 
   it('allows a read-only preview while disabled without calling the apply endpoint', async () => {
     const wrapper = mountView(); await flushPromises(); await button(wrapper, 'preview').trigger('click'); await flushPromises()
+    expect(mocks.preview).not.toHaveBeenCalled()
+    await confirmRun()
     expect(mocks.preview).toHaveBeenCalledOnce(); expect(mocks.run).not.toHaveBeenCalled(); expect(mocks.saveConfig).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -42,6 +45,19 @@ describe('PricingSyncView', () => {
     expect(wrapper.text()).toContain('admin.pricingSync.policy.exchangeTitle')
     expect(wrapper.text()).toContain('admin.pricingSync.policy.peakTitle')
     expect(wrapper.text()).toContain('admin.pricingSync.policy.overwriteTitle')
+    wrapper.unmount()
+  })
+
+  it.each([true, false])('passes the temporary scope to preview or sync without changing task settings (preview=%s)', async preview => {
+    mocks.getConfig.mockResolvedValue({ ...config(), enabled: true })
+    const wrapper = mountView(); await flushPromises()
+    await button(wrapper, preview ? 'preview' : 'runNow').trigger('click')
+    const dialog = wrapper.getComponent({ name: 'PricingSyncRunDialog' })
+    const scope = { group_ids: [2], platforms: ['anthropic'], account_types: ['apikey'], connection_types: ['relay_api'] }
+    dialog.vm.$emit('submit', scope); await flushPromises()
+    expect(preview ? mocks.preview : mocks.run).toHaveBeenCalledWith(scope)
+    expect(mocks.saveConfig).not.toHaveBeenCalled()
+    expect(dialog.props('show')).toBe(false)
     wrapper.unmount()
   })
 
@@ -156,6 +172,7 @@ describe('PricingSyncView', () => {
     mocks.preview.mockReturnValue(new Promise(resolve => { complete = resolve }))
     const wrapper = mountView(); await flushPromises()
     await button(wrapper, 'preview').trigger('click')
+    await confirmRun()
     expect(button(wrapper, 'previewing').attributes('aria-busy')).toBe('true')
     expect(button(wrapper, 'previewing').attributes('disabled')).toBeDefined()
     complete(run()); await flushPromises()
