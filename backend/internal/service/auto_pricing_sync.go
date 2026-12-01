@@ -468,6 +468,11 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		}
 	}
 	s.pricing.reloadIfCustomFilesChanged()
+	aliases, aliasErr := s.pricingSyncAliases(ctx)
+	if aliasErr != nil {
+		finish("failed", fmt.Errorf("加载模型别名库失败：%w", aliasErr))
+		return
+	}
 	run.Catalog = s.pricing.GetStatus()
 	run.Steps[0].Status = "success"
 	if err := stage(1, "扫描启用的分组与账号"); err != nil {
@@ -783,7 +788,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				return
 			}
 			_ = persist()
-			candidate, source, audit, e := s.matchReference(ctx, c, platform, model, priceModel, cards, catalogHash, aiCache, pricingSyncMatchObserver{check: check, save: func(audit *PricingSyncMatchAudit) error {
+			candidate, source, audit, e := s.matchReference(ctx, c, platform, model, priceModel, cards, catalogHash, aiCache, aliases, pricingSyncMatchObserver{check: check, save: func(audit *PricingSyncMatchAudit) error {
 				run.Current = audit.Reason + "：" + model
 				for ref := range candidateAccounts[key] {
 					if idx, ok := accountDetailIndex[fmt.Sprintf("%d:%d", ref.groupID, ref.accountID)]; ok {
@@ -815,7 +820,11 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				detail.Message = e.Error()
 				add(detail)
 				for ref := range candidateAccounts[key] {
-					setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, "no_price", detail.Message)
+					state := "no_price"
+					if audit.Status == "pending_review" {
+						state = "pending_review"
+					}
+					setPricingSyncModelDiagnostic(run, accountDetailIndex, ref.groupID, ref.accountID, model, state, detail.Message)
 				}
 				continue
 			}

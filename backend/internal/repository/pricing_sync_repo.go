@@ -16,6 +16,127 @@ import (
 
 type pricingSyncRepository struct{ db *sql.DB }
 
+func scanPricingSyncAlias(scanner interface{ Scan(...any) error }) (*service.PricingSyncAlias, error) {
+	var alias service.PricingSyncAlias
+	var creator, origin sql.NullInt64
+	if err := scanner.Scan(&alias.ID, &alias.Platform, &alias.SourceModel, &alias.ReferenceModel, &alias.Note, &alias.Enabled, &creator, &alias.CreatedAt, &alias.UpdatedAt, &origin); err != nil {
+		return nil, err
+	}
+	alias.CreatedBy, alias.OriginRunID = creator.Int64, origin.Int64
+	return &alias, nil
+}
+
+const pricingSyncAliasColumns = `id,platform,source_model,reference_model,note,enabled,created_by,created_at,updated_at,origin_run_id`
+
+func pricingAliasWriteError(err error) error {
+	if isUniqueViolation(err) {
+		return infraerrors.Conflict("PRICING_ALIAS_EXISTS", "该平台已有此模型的映射，请编辑现有记录")
+	}
+	return err
+}
+
+func (r *pricingSyncRepository) ListPricingSyncAliases(ctx context.Context, search, platform string) ([]service.PricingSyncAlias, error) {
+	query := `SELECT ` + pricingSyncAliasColumns + ` FROM model_pricing_sync_aliases WHERE ($1='' OR platform=$1) AND ($2='' OR source_model ILIKE '%'||$2||'%' OR reference_model ILIKE '%'||$2||'%' OR note ILIKE '%'||$2||'%') ORDER BY updated_at DESC, id DESC`
+	rows, err := r.db.QueryContext(ctx, query, platform, search)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []service.PricingSyncAlias{}
+	for rows.Next() {
+		item, err := scanPricingSyncAlias(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, *item)
+	}
+	return result, rows.Err()
+}
+
+func (r *pricingSyncRepository) GetPricingSyncAlias(ctx context.Context, platform, source string) (*service.PricingSyncAlias, error) {
+	item, err := scanPricingSyncAlias(r.db.QueryRowContext(ctx, `SELECT `+pricingSyncAliasColumns+` FROM model_pricing_sync_aliases WHERE platform=$1 AND lower(source_model)=lower($2) AND enabled=TRUE`, strings.ToLower(strings.TrimSpace(platform)), strings.TrimSpace(source)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return item, err
+}
+
+func (r *pricingSyncRepository) CreatePricingSyncAlias(ctx context.Context, alias service.PricingSyncAlias) (*service.PricingSyncAlias, error) {
+	item, err := scanPricingSyncAlias(r.db.QueryRowContext(ctx, `INSERT INTO model_pricing_sync_aliases(platform,source_model,reference_model,note,enabled,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING `+pricingSyncAliasColumns, alias.Platform, alias.SourceModel, alias.ReferenceModel, alias.Note, alias.Enabled, alias.CreatedBy))
+	if err != nil {
+		return nil, pricingAliasWriteError(err)
+	}
+	return item, nil
+}
+
+func (r *pricingSyncRepository) UpdatePricingSyncAlias(ctx context.Context, alias service.PricingSyncAlias) (*service.PricingSyncAlias, error) {
+	item, err := scanPricingSyncAlias(r.db.QueryRowContext(ctx, `UPDATE model_pricing_sync_aliases SET platform=$1,source_model=$2,reference_model=$3,note=$4,enabled=$5,updated_at=NOW() WHERE id=$6 RETURNING `+pricingSyncAliasColumns, alias.Platform, alias.SourceModel, alias.ReferenceModel, alias.Note, alias.Enabled, alias.ID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, infraerrors.NotFound("PRICING_ALIAS_NOT_FOUND", "模型别名不存在")
+	}
+	if err != nil {
+		return nil, pricingAliasWriteError(err)
+	}
+	return item, nil
+}
+
+func (r *pricingSyncRepository) ListPricingSyncReviews(ctx context.Context, runID int64) ([]service.PricingSyncReview, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT run_id,platform,source_model,reference_model,decision,note,reviewed_by,reviewed_at FROM model_pricing_sync_reviews WHERE run_id=$1 ORDER BY reviewed_at DESC`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []service.PricingSyncReview{}
+	for rows.Next() {
+		var item service.PricingSyncReview
+		var reviewer sql.NullInt64
+		if err := rows.Scan(&item.RunID, &item.Platform, &item.SourceModel, &item.ReferenceModel, &item.Decision, &item.Note, &reviewer, &item.ReviewedAt); err != nil {
+			return nil, err
+		}
+		item.ReviewedBy = reviewer.Int64
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (r *pricingSyncRepository) ReviewPricingSyncSuggestion(ctx context.Context, review service.PricingSyncReview, alias *service.PricingSyncAlias) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// A review is immutable; duplicate clicks or concurrent reviewers cannot overwrite it.
+	_, err = tx.ExecContext(ctx, `INSERT INTO model_pricing_sync_reviews(run_id,platform,source_model,reference_model,decision,note,reviewed_by) VALUES($1,$2,$3,$4,$5,$6,$7)`, review.RunID, review.Platform, review.SourceModel, review.ReferenceModel, review.Decision, review.Note, review.ReviewedBy)
+	if isUniqueViolation(err) {
+		return infraerrors.Conflict("PRICING_REVIEW_EXISTS", "此记录已审核，请刷新查看结果")
+	}
+	if err != nil {
+		return err
+	}
+	if alias != nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO model_pricing_sync_aliases(platform,source_model,reference_model,note,enabled,created_by,origin_run_id) VALUES($1,$2,$3,$4,TRUE,$5,$6)`, alias.Platform, alias.SourceModel, alias.ReferenceModel, alias.Note, alias.CreatedBy, alias.OriginRunID)
+		if err != nil {
+			return pricingAliasWriteError(err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *pricingSyncRepository) DeletePricingSyncAlias(ctx context.Context, id int64) error {
+	result, err := r.db.ExecContext(ctx, `DELETE FROM model_pricing_sync_aliases WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return infraerrors.NotFound("PRICING_ALIAS_NOT_FOUND", "模型别名不存在")
+	}
+	return nil
+}
+
 func (r *pricingSyncRepository) GetFXRate(ctx context.Context) (*service.PricingSyncFXRate, error) {
 	var rate service.PricingSyncFXRate
 	err := r.db.QueryRowContext(ctx, `SELECT rate,source,rate_date::text,fetched_at FROM model_pricing_sync_fx_rate WHERE id=1`).Scan(&rate.Rate, &rate.Source, &rate.RateDate, &rate.FetchedAt)

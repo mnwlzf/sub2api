@@ -206,9 +206,9 @@ func (s *PricingSyncService) matchWithRetries(ctx context.Context, c PricingSync
 		a.RequestID, a.Response, a.Usage, a.ReferenceModel, a.Validation = attempt.RequestID, attempt.Response, attempt.Usage, attempt.ReferenceModel, attempt.Validation
 		a.Decision = attempt.Decision
 		if callErr == nil {
-			attempt.Status = "matched"
-			a.Reason = attempt.Reason
-			a.Status, a.Phase = "matched", "validated"
+			attempt.Status = "suggested"
+			a.Reason = "AI 建议待人工审核，未新增或覆盖定价：" + a.ReferenceModel + "；" + attempt.Reason
+			a.Status, a.Phase = "pending_review", "pending_review"
 			if err := save(); err != nil {
 				return fail(fmt.Errorf("保存判断结果失败，未采用价格：%w", err))
 			}

@@ -150,3 +150,96 @@ func (h *PricingSyncHandler) AITest(c *gin.Context) {
 	}
 	response.Success(c, gin.H{"success": true})
 }
+
+func (h *PricingSyncHandler) ReferenceModels(c *gin.Context) {
+	response.Success(c, h.service.ReferenceModels())
+}
+func (h *PricingSyncHandler) ListAliases(c *gin.Context) {
+	items, err := h.service.ListAliases(c.Request.Context(), c.Query("search"), c.Query("platform"))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, items)
+}
+func (h *PricingSyncHandler) CreateAlias(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	input := service.PricingSyncAlias{Enabled: true}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.BadRequest(c, "模型别名格式无效")
+		return
+	}
+	item, err := h.service.CreateAlias(c.Request.Context(), subject.UserID, input)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, item)
+}
+func (h *PricingSyncHandler) UpdateAlias(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var input service.PricingSyncAlias
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.BadRequest(c, "模型别名格式无效")
+		return
+	}
+	input.ID = id
+	item, err := h.service.UpdateAlias(c.Request.Context(), input)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, item)
+}
+func (h *PricingSyncHandler) DeleteAlias(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	if err := h.service.DeleteAlias(c.Request.Context(), id); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"deleted": true})
+}
+func (h *PricingSyncHandler) ListReviews(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	items, err := h.service.ListReviews(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, items)
+}
+func (h *PricingSyncHandler) ReviewSuggestion(c *gin.Context) {
+	id, ok := parsePositiveIDParam(c, "id")
+	if !ok {
+		return
+	}
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "请先登录")
+		return
+	}
+	var input service.PricingSyncReview
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.BadRequest(c, "审核格式无效")
+		return
+	}
+	input.RunID = id
+	if err := h.service.ReviewSuggestion(c.Request.Context(), subject.UserID, input); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"reviewed": true})
+}

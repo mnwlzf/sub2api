@@ -53,7 +53,7 @@ func pricingSyncAITestSetup(t *testing.T, answer string) (*PricingSyncService, P
 func TestPricingSyncExactDoesNotAskAIAndKeepsPriceAudit(t *testing.T) {
 	s, c, calls, _ := pricingSyncAITestSetup(t, `{}`)
 	cards := s.pricing.exactPricingSnapshot()
-	p, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4-pro", "deepseek-v4-pro", cards, pricingSyncCatalogHash(cards), map[string]*PricingSyncMatchAudit{})
+	p, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4-pro", "deepseek-v4-pro", cards, pricingSyncCatalogHash(cards), map[string]*PricingSyncMatchAudit{}, nil)
 	require.NoError(t, err)
 	require.Zero(t, *calls)
 	require.Equal(t, "exact", a.Method)
@@ -67,8 +67,9 @@ func TestPricingSyncVersionNameRequiresAIInsteadOfFuzzyPrice(t *testing.T) {
 	s, c, calls, _ := pricingSyncAITestSetup(t, `{"reference_model":"deepseek-flash","reason":"Flash 名称变体"}`)
 	cards := s.pricing.exactPricingSnapshot()
 	cache := map[string]*PricingSyncMatchAudit{}
-	p, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", cards, "snapshot", cache)
-	require.NoError(t, err)
+	p, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", cards, "snapshot", cache, nil)
+	require.ErrorContains(t, err, "待人工审核")
+	require.Empty(t, p.Models)
 	require.Equal(t, 1, *calls)
 	require.Equal(t, "ai", a.Method)
 	require.Equal(t, "deepseek-flash", a.ReferenceModel)
@@ -76,20 +77,20 @@ func TestPricingSyncVersionNameRequiresAIInsteadOfFuzzyPrice(t *testing.T) {
 	require.NotEmpty(t, a.Request)
 	require.Contains(t, a.Response, "deepseek-flash")
 	require.Equal(t, "test-request", a.RequestID)
-	require.Equal(t, []string{"deepseek-v4.1-flash"}, p.Models)
-	p2, _, a2, err := s.matchReference(context.Background(), c, PlatformDeepseek, "another-public-alias", "deepseek-v4.1-flash", cards, "snapshot", cache)
-	require.NoError(t, err)
+	require.Equal(t, "pending_review", a.Status)
+	p2, _, a2, err := s.matchReference(context.Background(), c, PlatformDeepseek, "another-public-alias", "deepseek-v4.1-flash", cards, "snapshot", cache, nil)
+	require.ErrorContains(t, err, "待人工审核")
 	require.Equal(t, 1, *calls)
 	require.True(t, a2.Reused)
-	require.Equal(t, []string{"another-public-alias"}, p2.Models)
-	require.Equal(t, []string{"deepseek-v4.1-flash"}, a.Price.Models)
+	require.Empty(t, p2.Models)
+	require.Nil(t, a.Price)
 }
 
 func TestPricingSyncAIRejectsInventedCrossVendorAndWrongTier(t *testing.T) {
 	for _, answer := range []string{`{"reference_model":"imaginary-free-model","reason":"guess"}`, `{"reference_model":"test-official","reason":"guess"}`, `{"reference_model":"deepseek-v4-pro","reason":"guess"}`, `{"reference_model":"","reason":"not sure"}`, `not-json`} {
 		t.Run(answer, func(t *testing.T) {
 			s, c, calls, _ := pricingSyncAITestSetup(t, answer)
-			_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{})
+			_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{}, nil)
 			require.Error(t, err)
 			require.Equal(t, 1, *calls)
 			require.Equal(t, "failed", a.Status)
@@ -102,7 +103,7 @@ func TestPricingSyncAIRejectsInventedCrossVendorAndWrongTier(t *testing.T) {
 func TestPricingSyncNoAIWhenDisabledAndNoSubstringFallback(t *testing.T) {
 	s, c, calls, _ := pricingSyncAITestSetup(t, `{}`)
 	c.AIEnabled = false
-	_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{})
+	_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{}, nil)
 	require.Error(t, err)
 	require.Zero(t, *calls)
 	require.Equal(t, "unmatched", a.Status)
@@ -112,7 +113,7 @@ func TestPricingSyncVideoVariantDoesNotUseBuiltinPrefixPrice(t *testing.T) {
 	s, c, calls, _ := pricingSyncAITestSetup(t, `{}`)
 	c.AIEnabled = false
 	for _, model := range []string{"grok-imagine-video-unknown", "grok-imagine-video-1.5-custom"} {
-		_, _, audit, err := s.matchReference(context.Background(), c, PlatformGrok, model, model, s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{})
+		_, _, audit, err := s.matchReference(context.Background(), c, PlatformGrok, model, model, s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{}, nil)
 		require.Error(t, err)
 		require.Equal(t, "unmatched", audit.Status)
 		require.Nil(t, audit.Price)
@@ -124,7 +125,7 @@ func TestPricingSyncAIRevalidatesOwnershipAndAvailability(t *testing.T) {
 	for _, mutate := range []func(*APIKey){func(k *APIKey) { k.UserID = 99 }, func(k *APIKey) { k.Status = "disabled" }, func(k *APIKey) { past := time.Now().Add(-time.Hour); k.ExpiresAt = &past }, func(k *APIKey) { k.Quota = 1; k.QuotaUsed = 1 }, func(k *APIKey) { k.User.Role = "user" }, func(k *APIKey) { k.GroupID = nil }} {
 		s, c, calls, keys := pricingSyncAITestSetup(t, `{}`)
 		mutate(keys.key)
-		_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{})
+		_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{}, nil)
 		require.Error(t, err)
 		require.Zero(t, *calls)
 		require.Equal(t, "failed", a.Status)
@@ -133,8 +134,8 @@ func TestPricingSyncAIRevalidatesOwnershipAndAvailability(t *testing.T) {
 
 func TestPricingSyncAIAuditRedactsKeyFromReturnedText(t *testing.T) {
 	s, c, _, _ := pricingSyncAITestSetup(t, `{"reference_model":"deepseek-flash","reason":"secret-do-not-record"}`)
-	_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{})
-	require.NoError(t, err)
+	_, _, a, err := s.matchReference(context.Background(), c, PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-v4.1-flash", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{}, nil)
+	require.ErrorContains(t, err, "待人工审核")
 	raw, _ := json.Marshal(a)
 	require.NotContains(t, string(raw), "secret-do-not-record")
 	require.Contains(t, string(raw), "[REDACTED]")

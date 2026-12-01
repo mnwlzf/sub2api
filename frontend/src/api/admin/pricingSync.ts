@@ -24,8 +24,10 @@ export interface PricingSyncAIDecision { relationship: string; evidence: string[
 export interface PricingSyncValidation { rule: string; passed: boolean; message: string }
 export interface PricingSyncMatchAttempt { number: number; status: string; started_at: string; finished_at?: string; duration_ms: number; http_status?: number; request_id?: string; response?: string; usage?: Record<string, unknown>; reference_model?: string; reason: string; retryable: boolean; validation?: PricingSyncValidation[]; decision?: PricingSyncAIDecision }
 export interface PricingSyncMatchAudit {
+	platform?: string
+	alias?: PricingSyncAlias
   calculation?: PricingSyncCalculation
-  method: 'exact' | 'ai'; status: string; requested_model: string; reference_model?: string
+	method: 'exact' | 'alias' | 'ai'; status: string; requested_model: string; reference_model?: string
   source?: string; reason: string; checked_at: string; catalog_hash: string; candidates?: string[]
   ai_model?: string; api_key_id?: number; api_key_name?: string; owner_id?: number; prompt_version?: string
   request?: string; response?: string; request_id?: string; usage?: Record<string, unknown>; reused?: boolean
@@ -61,7 +63,16 @@ export interface PricingSyncScope {
   connection_types: string[]
 }
 
+export interface PricingSyncAlias { id: number; platform: string; source_model: string; reference_model: string; note: string; enabled: boolean; created_by?: number; created_at?: string; updated_at?: string; origin_run_id?: number }
+export interface PricingSyncReview { run_id: number; platform: string; source_model: string; reference_model: string; decision: 'approved' | 'rejected'; note: string; reviewed_by?: number; reviewed_at?: string }
 export const pricingSyncAPI = {
+  async referenceModels() { return (await apiClient.get<string[]>('/admin/pricing-sync/reference-models')).data },
+  async aliases() { return (await apiClient.get<PricingSyncAlias[]>('/admin/pricing-sync/aliases')).data },
+  async createAlias(value: Partial<PricingSyncAlias>) { return (await apiClient.post<PricingSyncAlias>('/admin/pricing-sync/aliases', value)).data },
+  async updateAlias(id: number, value: Partial<PricingSyncAlias>) { return (await apiClient.put<PricingSyncAlias>(`/admin/pricing-sync/aliases/${id}`, value)).data },
+  async deleteAlias(id: number) { return (await apiClient.delete(`/admin/pricing-sync/aliases/${id}`)).data },
+  async reviews(id: number) { return (await apiClient.get<PricingSyncReview[]>(`/admin/pricing-sync/runs/${id}/reviews`)).data },
+  async review(id: number, value: Partial<PricingSyncReview>) { return (await apiClient.post(`/admin/pricing-sync/runs/${id}/reviews`, value)).data },
   async aiKeys(page = 1, search = '') { return (await apiClient.get<{ items: PricingSyncKeyOption[]; page: number; total: number; pages: number }>('/admin/pricing-sync/ai/keys', { params: { page, search } })).data },
   async aiModels(keyID: number) { return (await apiClient.get<string[]>('/admin/pricing-sync/ai/models', { params: { key_id: keyID }, timeout: 75000 })).data },
   async aiTest(keyID: number, model: string) { return (await apiClient.post('/admin/pricing-sync/ai/test', { key_id: keyID, model }, { timeout: 75000 })).data },
