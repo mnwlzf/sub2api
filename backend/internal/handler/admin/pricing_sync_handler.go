@@ -24,6 +24,14 @@ func (h *PricingSyncHandler) GetConfig(c *gin.Context) {
 	}
 	response.Success(c, value)
 }
+func (h *PricingSyncHandler) Pause(c *gin.Context) {
+	value, err := h.service.Pause(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, value)
+}
 func (h *PricingSyncHandler) SaveConfig(c *gin.Context) {
 	input := service.DefaultPricingSyncConfig()
 	if err := c.ShouldBindJSON(&input); err != nil {

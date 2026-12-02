@@ -8,13 +8,14 @@
             <span class="sync-badge" :class="savedConfig.enabled ? 'sync-good' : 'sync-muted'" :title="!savedConfig.enabled ? t('admin.pricingSync.redesign.actionBlockedDisabled') : undefined">{{ t(`admin.pricingSync.${savedConfig.enabled ? 'enabled' : 'disabled'}`) }}</span>
           </div>
           <div class="sync-toolbar-actions">
-            <button class="sync-action sync-action-preview" :disabled="busy || isRunning || dirty" :aria-busy="pendingAction === 'preview'" @click="openRun(true)"><Icon :name="pendingAction === 'preview' ? 'refresh' : 'eye'" size="sm" aria-hidden="true" :class="{ 'animate-spin': pendingAction === 'preview' }" />{{ t(`admin.pricingSync.${pendingAction === 'preview' ? 'previewing' : 'preview'}`) }}</button>
-            <button v-if="isRunning" class="sync-action sync-action-stop" :disabled="busy" :aria-busy="pendingAction === 'stop'" @click="stopRun"><span v-if="pendingAction !== 'stop'" class="h-3 w-3 rounded-sm bg-current" aria-hidden="true"></span><Icon v-else name="refresh" size="sm" class="animate-spin" aria-hidden="true" />{{ t(`admin.pricingSync.${pendingAction === 'stop' ? 'stopping' : 'stop'}`) }}</button>
-            <button v-else class="sync-action sync-action-primary" :disabled="busy || !savedConfig.enabled || dirty" :aria-busy="pendingAction === 'run'" @click="openRun(false)"><Icon :name="pendingAction === 'run' ? 'refresh' : 'play'" size="sm" aria-hidden="true" :class="{ 'animate-spin': pendingAction === 'run' }" />{{ t(`admin.pricingSync.${pendingAction === 'run' ? 'starting' : 'runNow'}`) }}</button>
+            <button class="sync-action sync-action-preview" :disabled="busy || isRunning || dirty || stateStale" :aria-busy="pendingAction === 'preview'" @click="openRun(true)"><Icon :name="pendingAction === 'preview' ? 'refresh' : 'eye'" size="sm" aria-hidden="true" :class="{ 'animate-spin': pendingAction === 'preview' }" />{{ t(`admin.pricingSync.${pendingAction === 'preview' ? 'previewing' : 'preview'}`) }}</button>
+            <button v-if="isRunning" class="sync-action sync-action-stop" :disabled="busy || isStopping || stateStale" :aria-busy="pendingAction === 'stop' || isStopping" @click="stopRun"><span v-if="pendingAction !== 'stop' && !isStopping" class="h-3 w-3 rounded-sm bg-current" aria-hidden="true"></span><Icon v-else name="refresh" size="sm" class="animate-spin" aria-hidden="true" />{{ t(`admin.pricingSync.${pendingAction === 'stop' || isStopping ? 'stopping' : 'stop'}`) }}</button>
+            <button v-else class="sync-action sync-action-primary" :disabled="busy || !savedConfig.enabled || dirty || stateStale" :aria-busy="pendingAction === 'run'" @click="openRun(false)"><Icon :name="pendingAction === 'run' ? 'refresh' : 'play'" size="sm" aria-hidden="true" :class="{ 'animate-spin': pendingAction === 'run' }" />{{ t(`admin.pricingSync.${pendingAction === 'run' ? 'starting' : 'runNow'}`) }}</button>
+            <button v-if="savedConfig.enabled" data-testid="pause-automation" class="sync-action sync-action-neutral" :disabled="busy || stateStale" :aria-busy="pendingAction === 'pause'" @click="pauseAutomation"><Icon v-if="pendingAction === 'pause'" name="refresh" size="sm" class="animate-spin" aria-hidden="true" />{{ t('admin.pricingSync.lifecycle.pause') }}</button>
             <button class="sync-action sync-action-neutral" :disabled="busy || refreshing" :aria-busy="refreshing" @click="refreshManually"><Icon name="refresh" size="sm" aria-hidden="true" :class="{ 'animate-spin': refreshing }" />{{ t(`admin.pricingSync.${refreshing ? 'refreshing' : 'refresh'}`) }}</button>
           </div>
         </div>
-        <div class="sync-summary"><div class="sync-summary-values"><span>{{ t('admin.pricingSync.scope') }} · <strong>{{ savedConfig.group_ids.length ? t('admin.pricingSync.redesign.selectedCount', { count: savedConfig.group_ids.length }) : t('admin.pricingSync.allGroups') }}</strong></span><span>{{ t('admin.pricingSync.platformScope') }} · <strong>{{ savedConfig.platforms.length ? savedConfig.platforms.map(platformLabel).join(' / ') : t('admin.pricingSync.allPlatforms') }}</strong></span><span>{{ t('admin.pricingSync.nextRun') }} · {{ savedConfig.enabled ? formatTime(savedConfig.next_run_at) : t('admin.pricingSync.notScheduled') }}</span></div><button class="shrink-0 font-semibold text-blue-600 hover:underline dark:text-blue-300" @click="activeSection = 'settings'">{{ t('admin.pricingSync.settings') }} →</button></div>
+        <div class="sync-summary"><div class="sync-summary-values"><span data-testid="sync-live-state" class="font-semibold" :class="stateStale ? 'text-amber-700 dark:text-amber-300' : 'text-blue-700 dark:text-blue-300'">{{ t(`admin.pricingSync.lifecycle.${stateStale ? 'disconnected' : isStopping ? 'stopping' : isRunning ? 'running' : savedConfig.enabled ? 'scheduled' : 'paused'}`) }}<template v-if="runningRun"> #{{ runningRun.id }}</template></span><span>{{ t('admin.pricingSync.scope') }} · <strong>{{ savedConfig.group_ids.length ? t('admin.pricingSync.redesign.selectedCount', { count: savedConfig.group_ids.length }) : t('admin.pricingSync.allGroups') }}</strong></span><span>{{ t('admin.pricingSync.platformScope') }} · <strong>{{ savedConfig.platforms.length ? savedConfig.platforms.map(platformLabel).join(' / ') : t('admin.pricingSync.allPlatforms') }}</strong></span><span>{{ t('admin.pricingSync.nextRun') }} · {{ savedConfig.enabled ? formatTime(savedConfig.next_run_at) : t('admin.pricingSync.notScheduled') }}</span></div><button class="shrink-0 font-semibold text-blue-600 hover:underline dark:text-blue-300" @click="activeSection = 'settings'">{{ t('admin.pricingSync.settings') }} →</button></div>
         <div v-if="dirty" class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200" role="status"><p>{{ t('admin.pricingSync.redesign.actionBlockedDirty') }}</p><div class="flex gap-3"><button class="font-semibold underline underline-offset-4" @click="activeSection = 'settings'">{{ t('admin.pricingSync.settings') }}</button><button class="font-semibold underline underline-offset-4" :disabled="busy" @click="hydrate(savedConfig)">{{ t('admin.pricingSync.discard') }}</button></div></div>
       </header>
 
@@ -24,14 +25,22 @@
         <button v-for="section in sections" :id="`sync-tab-${section}`" :key="section" type="button" role="tab" :aria-selected="activeSection === section" :aria-controls="`sync-${section}`" :tabindex="activeSection === section ? 0 : -1" :data-testid="`section-${section}`" class="sync-nav-item" :class="activeSection === section ? 'sync-nav-active' : ''" @click="activeSection = section" @keydown="navigateSection($event, section)"><span class="flex items-center gap-2"><Icon :name="sectionIcons[section]" size="sm" aria-hidden="true" /><span>{{ t(`admin.pricingSync.workspace.${section}`) }}</span></span><span v-if="section === 'settings' && dirty" class="inline-block h-1.5 w-1.5 rounded-full bg-amber-400" /><span v-else-if="section === 'execution' && isRunning" class="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" /></button>
       </nav>
       <div ref="contentPane" class="sync-content space-y-4" tabindex="0" role="region" :aria-label="t(`admin.pricingSync.workspace.${activeSection}`)" data-testid="sync-content">
+      <p v-if="refreshError" data-testid="refresh-error" role="alert" class="rounded-lg bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">{{ t('admin.pricingSync.lifecycle.refreshFailed') }} {{ refreshError }} · {{ t('admin.pricingSync.lifecycle.lastUpdated') }} {{ lastUpdated ? formatTime(new Date(lastUpdated).toISOString()) : '—' }}</p>
+      <p v-else-if="stateReady && stateStale" role="status" class="rounded-lg bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">{{ t('admin.pricingSync.lifecycle.refreshPending') }} · {{ t('admin.pricingSync.lifecycle.lastUpdated') }} {{ lastUpdated ? formatTime(new Date(lastUpdated).toISOString()) : '—' }}</p>
       <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{{ error }}</p>
+      <div v-if="configConflict" role="alert" class="rounded-lg bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200"><p>{{ t('admin.pricingSync.lifecycle.configConflict') }}</p><button class="mt-2 font-semibold underline" :disabled="busy" @click="hydrate(savedConfig)">{{ t('admin.pricingSync.lifecycle.reloadSettings') }}</button></div>
+      <div v-if="actionMessage && !isStopping" role="status" class="flex items-start justify-between gap-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs leading-5 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200"><p>{{ actionMessage }}</p><button class="shrink-0 rounded p-0.5 focus-visible:ring-2 focus-visible:ring-blue-500" :aria-label="t('admin.pricingSync.audit.close')" @click="actionMessage = ''"><Icon name="x" size="sm" aria-hidden="true" /></button></div>
+      <div v-if="isStopping" role="status" data-testid="stop-progress" class="rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800 dark:bg-amber-950/30 dark:text-amber-200"><strong>{{ t('admin.pricingSync.lifecycle.stopping') }} #{{ runningRun?.id }}</strong><p>{{ t('admin.pricingSync.lifecycle.stopWaiting') }}</p><p>{{ t(savedConfig.enabled ? 'admin.pricingSync.lifecycle.stopScheduleEnabled' : 'admin.pricingSync.lifecycle.paused') }}</p><p>{{ runningRun?.current }}</p></div>
+      <p v-if="savedConfig.schedule_note && ['execution', 'settings'].includes(activeSection)" class="rounded-lg bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-800 dark:bg-blue-950/30 dark:text-blue-200">{{ t(`admin.pricingSync.lifecycle.${savedConfig.schedule_note}`) }} {{ formatTime(savedConfig.schedule_deferred_at) }} · {{ t('admin.pricingSync.nextRun') }} {{ formatTime(savedConfig.next_run_at) }}</p>
+      <div v-if="!followLatest" data-testid="history-pinned" class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-gray-100 px-3 py-2 text-xs dark:bg-gray-800"><span>{{ t('admin.pricingSync.lifecycle.historyPinned') }} #{{ selectedRun?.id }}</span><button class="font-semibold text-blue-600 underline dark:text-blue-300" @click="returnToLatest">{{ t('admin.pricingSync.lifecycle.followLatest') }}</button></div>
+      <p v-if="selectedRun?.stop_reason && selectedRun.status !== 'running'" class="rounded-lg bg-gray-100 px-3 py-2 text-xs leading-5 dark:bg-gray-800">{{ t(`admin.pricingSync.lifecycle.${selectedRun.stop_reason}`) }}</p>
       <p v-if="!savedConfig.enabled" class="rounded-lg bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-800 dark:bg-blue-950/30 dark:text-blue-200" role="status">{{ t('admin.pricingSync.redesign.actionBlockedDisabled') }}</p>
       <div v-if="selectedRun && !['execution', 'settings', 'history', 'aliases', 'reviews'].includes(activeSection)" class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-gray-100 px-4 py-3 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-300"><span>{{ t('admin.pricingSync.audit.context') }} #{{ selectedRun.id }} · {{ formatTime(selectedRun.started_at) }} · {{ statusText(selectedRun.status) }}{{ selectedRun.preview ? ` · ${t('admin.pricingSync.previewLabel')}` : '' }}</span><button class="font-semibold text-blue-600 hover:underline dark:text-blue-300" @click="activeSection = 'execution'">{{ t('admin.pricingSync.workspace.execution') }} →</button></div>
       <section v-if="selectedRun && activeSection === 'execution'" class="rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-900"><div class="mb-3 flex flex-wrap items-center justify-between gap-2"><h3 class="text-xs font-semibold">{{ t('admin.pricingSync.runScope.recorded') }}</h3><span v-if="selectedRun.scope" class="text-[11px] text-gray-500">{{ t(selectedRun.scope_overridden ? 'admin.pricingSync.runScope.custom' : 'admin.pricingSync.runScope.saved') }}</span></div><PricingSyncScopeSummary :scope="selectedRun.scope" :groups="directoryGroups" /></section>
       <section id="sync-settings" v-show="activeSection === 'settings'" role="tabpanel" aria-labelledby="sync-tab-settings" class="sync-card sync-settings scroll-mt-36">
         <div class="flex items-start justify-between gap-3">
           <div><h2 class="text-lg font-bold">{{ t('admin.pricingSync.settings') }}</h2><p class="mt-1 text-sm text-gray-500">{{ t('admin.pricingSync.settingsHint') }}</p></div>
-          <button class="sync-action sync-action-primary shrink-0" :disabled="busy || !dirty" :aria-busy="pendingAction === 'save'" @click="saveSettings"><Icon :name="pendingAction === 'save' ? 'refresh' : 'check'" size="sm" aria-hidden="true" :class="{ 'animate-spin': pendingAction === 'save' }" />{{ t(`admin.pricingSync.${pendingAction === 'save' ? 'saving' : 'save'}`) }}<span v-if="dirty && !busy" class="h-1.5 w-1.5 rounded-full bg-white" aria-hidden="true"></span></button>
+          <button class="sync-action sync-action-primary shrink-0" :disabled="busy || !dirty || configConflict || stateStale" :aria-busy="pendingAction === 'save'" @click="saveSettings"><Icon :name="pendingAction === 'save' ? 'refresh' : 'check'" size="sm" aria-hidden="true" :class="{ 'animate-spin': pendingAction === 'save' }" />{{ t(`admin.pricingSync.${pendingAction === 'save' ? 'saving' : isRunning && dirty ? 'lifecycle.saveAndStop' : 'save'}`) }}<span v-if="dirty && !busy" class="h-1.5 w-1.5 rounded-full bg-white" aria-hidden="true"></span></button>
         </div>
         <div class="mt-5 flex flex-wrap gap-2 border-b border-gray-100 pb-3 dark:border-gray-800" role="tablist" :aria-label="t('admin.pricingSync.settings')"><button v-for="part in settingSections" :id="`setting-tab-${part}`" :key="part" role="tab" :aria-selected="settingSection === part" :aria-controls="`setting-panel-${part}`" :tabindex="settingSection === part ? 0 : -1" class="rounded-lg px-3 py-2 text-sm font-medium" :class="settingSection === part ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300' : 'text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800'" @click="settingSection = part" @keydown="navigateSettings($event, part)">{{ t(`admin.pricingSync.workspace.${part}`) }}</button></div>
         <div id="setting-panel-general" v-show="settingSection === 'general'" role="tabpanel" aria-labelledby="setting-tab-general">
@@ -68,7 +77,7 @@
 
       <section id="sync-execution" v-show="activeSection === 'execution'" role="tabpanel" aria-labelledby="sync-tab-execution" class="sync-card scroll-mt-36">
         <details class="mb-4 border-b border-gray-100 pb-3 text-xs text-gray-500 dark:border-gray-800"><summary class="cursor-pointer font-medium">{{ t('admin.pricingSync.redesign.tipTitle') }}</summary><p class="mt-2 leading-6">{{ t('admin.pricingSync.intro') }}</p><p class="mt-1 leading-6">{{ t('admin.pricingSync.redesign.tip') }}</p></details>
-        <button v-if="isRunning && selectedRun?.id !== runningRun?.id" class="mb-4 w-full rounded-xl bg-blue-50 p-3 text-left text-sm text-blue-800 dark:bg-blue-950/30 dark:text-blue-200" @click="selectRun(runningRun!.id)">{{ t('admin.pricingSync.showLive') }}</button>
+        <button v-if="isRunning && selectedRun?.id !== runningRun?.id" class="mb-4 w-full rounded-xl bg-blue-50 p-3 text-left text-sm text-blue-800 dark:bg-blue-950/30 dark:text-blue-200" @click="selectRun(runningRun!.id, true)">{{ t('admin.pricingSync.showLive') }}</button>
         <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-lg font-bold">{{ t('admin.pricingSync.execution') }}</h2><p class="mt-1 text-sm text-gray-500">{{ t('admin.pricingSync.workflowHint') }}</p></div><span v-if="selectedRun" class="sync-badge" :class="badgeClass(selectedRun.status)">{{ selectedRun.preview ? t('admin.pricingSync.previewLabel') + ' · ' : '' }}{{ statusText(selectedRun.status) }}</span></div>
         <div v-if="!selectedRun" class="py-12 text-center text-gray-500"><p>{{ t('admin.pricingSync.empty') }}</p><p class="mt-2 text-sm">{{ t('admin.pricingSync.emptyHint') }}</p></div>
         <template v-else>
@@ -111,7 +120,7 @@
         </template>
       </section>
 
-      <section id="sync-history" v-show="activeSection === 'history'" role="tabpanel" aria-labelledby="sync-tab-history" class="sync-card scroll-mt-36"><h2 class="text-lg font-bold">{{ t('admin.pricingSync.history') }}</h2><p class="mt-1 text-xs text-gray-500">{{ t('admin.pricingSync.historyHint') }}</p><form class="mt-4 flex flex-wrap items-center gap-2" @submit.prevent="historyRunID && selectRun(historyRunID)"><input v-model.number="historyRunID" type="number" min="1" step="1" class="input w-48" :placeholder="t('admin.pricingSync.audit.lookupHint')" :aria-label="t('admin.pricingSync.audit.lookupHint')" /><button type="submit" class="sync-action sync-action-neutral" :disabled="!historyRunID || !Number.isInteger(historyRunID) || historyRunID < 1">{{ t('admin.pricingSync.audit.lookup') }}</button></form><div class="mt-4 overflow-auto"><table class="w-full text-left text-sm"><thead class="text-xs text-gray-500"><tr><th class="p-3">{{ t('admin.pricingSync.time') }}</th><th class="p-3">{{ t('admin.pricingSync.trigger') }}</th><th class="p-3">{{ t('admin.pricingSync.result') }}</th><th class="p-3">{{ t('admin.pricingSync.changes') }}</th><th class="p-3">{{ t('admin.pricingSync.actions') }}</th></tr></thead><tbody class="divide-y divide-gray-100 dark:divide-gray-800"><tr v-for="run in runs" :key="run.id" :class="run.id === selectedRun?.id ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''"><td class="p-3 whitespace-nowrap">#{{ run.id }} · {{ formatTime(run.started_at) }}<span class="mt-1 block text-xs text-gray-500">{{ elapsed(run) }}</span></td><td class="p-3">{{ t(`admin.pricingSync.triggers.${run.trigger}`) }}</td><td class="p-3"><span class="sync-badge whitespace-nowrap" :class="badgeClass(run.status)">{{ statusText(run.status) }}</span></td><td class="p-3">+{{ run.added }} / ↻{{ run.updated }} / −{{ run.removed || 0 }} · {{ t('admin.pricingSync.summaryWarnings', { count: run.warnings }) }}</td><td class="p-3"><button class="text-blue-600 hover:underline dark:text-blue-300" @click="selectRun(run.id)">{{ t('admin.pricingSync.view') }}</button><button v-if="run.status !== 'running' && run.warnings > 0 && savedConfig.enabled" class="ml-3 text-blue-600 hover:underline dark:text-blue-300" :disabled="busy || isRunning || dirty" @click="openRun(false, run.scope)">{{ t('admin.pricingSync.resync') }}</button></td></tr><tr v-if="!runs.length"><td colspan="5" class="p-8 text-center text-gray-500">{{ t('admin.pricingSync.noRuns') }}</td></tr></tbody></table></div></section>
+      <section id="sync-history" v-show="activeSection === 'history'" role="tabpanel" aria-labelledby="sync-tab-history" class="sync-card scroll-mt-36"><h2 class="text-lg font-bold">{{ t('admin.pricingSync.history') }}</h2><p class="mt-1 text-xs text-gray-500">{{ t('admin.pricingSync.historyHint') }}</p><form class="mt-4 flex flex-wrap items-center gap-2" @submit.prevent="historyRunID && selectRun(historyRunID)"><input v-model.number="historyRunID" type="number" min="1" step="1" class="input w-48" :placeholder="t('admin.pricingSync.audit.lookupHint')" :aria-label="t('admin.pricingSync.audit.lookupHint')" /><button type="submit" class="sync-action sync-action-neutral" :disabled="!historyRunID || !Number.isInteger(historyRunID) || historyRunID < 1">{{ t('admin.pricingSync.audit.lookup') }}</button></form><div class="mt-4 overflow-auto"><table class="w-full text-left text-sm"><thead class="text-xs text-gray-500"><tr><th class="p-3">{{ t('admin.pricingSync.time') }}</th><th class="p-3">{{ t('admin.pricingSync.trigger') }}</th><th class="p-3">{{ t('admin.pricingSync.result') }}</th><th class="p-3">{{ t('admin.pricingSync.changes') }}</th><th class="p-3">{{ t('admin.pricingSync.actions') }}</th></tr></thead><tbody class="divide-y divide-gray-100 dark:divide-gray-800"><tr v-for="run in runs" :key="run.id" :class="run.id === selectedRun?.id ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''"><td class="p-3 whitespace-nowrap">#{{ run.id }} · {{ formatTime(run.started_at) }}<span class="mt-1 block text-xs text-gray-500">{{ elapsed(run) }}</span></td><td class="p-3">{{ t(`admin.pricingSync.triggers.${run.trigger}`) }}</td><td class="p-3"><span class="sync-badge whitespace-nowrap" :class="badgeClass(run.status)">{{ statusText(run.status) }}</span></td><td class="p-3">+{{ run.added }} / ↻{{ run.updated }} / −{{ run.removed || 0 }} · {{ t('admin.pricingSync.summaryWarnings', { count: run.warnings }) }}</td><td class="p-3"><button class="text-blue-600 hover:underline dark:text-blue-300" @click="selectRun(run.id)">{{ t('admin.pricingSync.view') }}</button><button v-if="run.status !== 'running' && run.warnings > 0 && savedConfig.enabled" class="ml-3 text-blue-600 hover:underline dark:text-blue-300" :disabled="busy || isRunning || dirty || stateStale" @click="openRun(false, run.scope)">{{ t('admin.pricingSync.resync') }}</button></td></tr><tr v-if="!runs.length"><td colspan="5" class="p-8 text-center text-gray-500">{{ t('admin.pricingSync.noRuns') }}</td></tr></tbody></table></div></section>
       </div>
       </div>
     </div>
@@ -164,6 +173,7 @@ function navigateSection(event: KeyboardEvent, section: string) { moveTab(event,
 function navigateSettings(event: KeyboardEvent, section: string) { moveTab(event, settingSections, section, value => { settingSection.value = value as typeof settingSection.value }, 'setting-tab-') }
 const defaults: PricingSyncConfig = { ai_retry_count: 3, ai_retry_interval_seconds: 10, probe_enabled: false, ai_enabled: false, ai_api_key_id: 0, ai_model: '', ai_owner_id: 0, enabled: false, interval_minutes: 360, group_ids: [], platforms: [], auto_create: true, update_existing: true, adopt_existing: false, locked_models: [], revision: 0, next_run_at: null }
 const savedConfig = ref<PricingSyncConfig>({ ...defaults })
+const draftBase = ref<PricingSyncConfig>({ ...defaults })
 const form = ref<PricingSyncConfig>({ ...defaults })
 const intervalValue = ref(6)
 const intervalUnit = ref('hours')
@@ -189,12 +199,20 @@ const filteredGroups = computed(() => groups.value.filter(group => platformScope
 const searchedGroups = computed(() => filteredGroups.value.filter(group => `${group.name} ${group.id}`.toLowerCase().includes(groupSearch.value.trim().toLowerCase())))
 const runs = ref<PricingSyncRun[]>([])
 const selectedRun = ref<PricingSyncRun | null>(null)
+const pinnedRunID = ref<number>()
+const followLatest = ref(true)
+const stateReady = ref(false)
+const lastUpdated = ref<number>()
+const refreshError = ref('')
+const actionMessage = ref('')
+const localStopping = ref<number>()
 const runningRun = computed(() => runs.value.find(run => run.status === 'running'))
 const isRunning = computed(() => Boolean(runningRun.value))
 const completedSteps = computed(() => selectedRun.value?.steps.filter(step => step.status === 'success').length ?? 0)
 const progressPercent = computed(() => selectedRun.value?.steps.length ? completedSteps.value / selectedRun.value.steps.length * 100 : 0)
 const busy = ref(false)
 const pendingAction = ref('')
+const isStopping = computed(() => Boolean(runningRun.value && (pendingAction.value === 'stop' || runningRun.value.stop_requested_at || localStopping.value === runningRun.value.id)))
 const runDialog = ref(false)
 const runPreview = ref(true)
 const runScope = ref<PricingSyncScope>()
@@ -202,6 +220,7 @@ const runError = ref('')
 const refreshing = ref(false)
 const error = ref('')
 watch(error, value => { if (value && contentPane.value) contentPane.value.scrollTop = 0 }, { flush: 'post' })
+watch(refreshError, value => { if (value && contentPane.value) contentPane.value.scrollTop = 0 }, { flush: 'post' })
 const search = ref('')
 const detailSearch = ref('')
 const historyRunID = ref<number | undefined>()
@@ -225,11 +244,24 @@ const diagnosticPage = ref(1)
 const diagnosticPageSize = ref(10)
 const clock = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | undefined
-let polling = false
+let refreshPromise: Promise<void> | undefined
+let refreshSequence = 0
+let selectionSequence = 0
 let disposed = false
 const minutes = computed(() => intervalValue.value * (intervalUnit.value === 'days' ? 1440 : intervalUnit.value === 'hours' ? 60 : 1))
 const payload = computed<PricingSyncConfig>(() => ({ ...form.value, interval_minutes: minutes.value, group_ids: scope.value === 'all' ? [] : form.value.group_ids, platforms: platformScope.value === 'all' ? [] : platformScope.value === 'custom' ? form.value.platforms : [platformScope.value], locked_models: [...new Set(lockedText.value.split(/[\n,，]/).map(v => v.trim()).filter(Boolean))] }))
-const dirty = computed(() => JSON.stringify({ ...payload.value, next_run_at: null }) !== JSON.stringify({ ...savedConfig.value, next_run_at: null }))
+function editableKey(value: PricingSyncConfig) {
+  const c = { ...defaults, ...value }
+  return JSON.stringify({
+    enabled: c.enabled, interval: c.interval_minutes, groups: [...new Set(c.group_ids)].sort((a, b) => a - b),
+    platforms: [...new Set(c.platforms)].sort(), autoCreate: c.auto_create, update: c.update_existing,
+    locked: [...new Set(c.locked_models)].sort(), probe: c.probe_enabled, ai: c.ai_enabled,
+    key: c.ai_api_key_id, model: c.ai_model?.trim(), retries: c.ai_retry_count, retryInterval: c.ai_retry_interval_seconds
+  })
+}
+const dirty = computed(() => editableKey(payload.value) !== editableKey(draftBase.value))
+const configConflict = computed(() => dirty.value && draftBase.value.revision !== savedConfig.value.revision)
+const stateStale = computed(() => !stateReady.value || Boolean(refreshError.value) || (lastUpdated.value !== undefined && clock.value - lastUpdated.value > 20000))
 const filteredDetails = computed(() => (selectedRun.value?.details ?? []).filter(d => (detailFilter.value === 'all' || d.kind === detailFilter.value || (detailFilter.value === 'removed' && ['removed', 'planned_remove'].includes(d.status)) || (detailFilter.value === 'issues' && ['warning', 'failed', 'skipped', 'undetermined', 'protected'].includes(d.status))) && `${d.name} ${d.model ?? ''} ${d.platform ?? ''} ${d.message}`.toLowerCase().includes(detailSearch.value.trim().toLowerCase())))
 const accountDetails = computed(() => (selectedRun.value?.details ?? []).filter(d => d.kind === 'account'))
 const diagnosticGroupOptions = computed(() => {
@@ -292,10 +324,56 @@ watch(() => selectedRun.value?.id, resetDiagnosticFilters)
 watch([diagnosticGroup, diagnosticAccount, diagnosticState, diagnosticSkipFilter, modelFilter, matchFilter, search, diagnosticPageSize, () => selectedRun.value?.id], () => { diagnosticPage.value = 1 })
 watch(diagnosticTotalPages, total => { diagnosticPage.value = Math.min(diagnosticPage.value, total) })
 const priceFields = ['input_price', 'output_price', 'cache_write_price', 'cache_write_1h_price', 'cache_write_12h_price', 'cache_read_price', 'image_input_price', 'image_output_price', 'per_request_price']
-function hydrate(c: PricingSyncConfig) { const config = { ...defaults, ...c, platforms: c.platforms ?? [] }; savedConfig.value = JSON.parse(JSON.stringify(config)); form.value = JSON.parse(JSON.stringify(config)); scope.value = c.group_ids.length ? 'selected' : 'all'; platformScope.value = config.platforms.length > 1 ? 'custom' : config.platforms[0] ?? 'all'; lockedText.value = c.locked_models.join('\n'); intervalUnit.value = c.interval_minutes % 1440 === 0 ? 'days' : c.interval_minutes % 60 === 0 ? 'hours' : 'minutes'; intervalValue.value = c.interval_minutes / (intervalUnit.value === 'days' ? 1440 : intervalUnit.value === 'hours' ? 60 : 1) }
+function hydrate(c: PricingSyncConfig) { const config = { ...defaults, ...c, platforms: c.platforms ?? [] }; savedConfig.value = JSON.parse(JSON.stringify(config)); draftBase.value = JSON.parse(JSON.stringify(config)); form.value = JSON.parse(JSON.stringify(config)); scope.value = c.group_ids.length ? 'selected' : 'all'; platformScope.value = config.platforms.length > 1 ? 'custom' : config.platforms[0] ?? 'all'; lockedText.value = c.locked_models.join('\n'); intervalUnit.value = c.interval_minutes % 1440 === 0 ? 'days' : c.interval_minutes % 60 === 0 ? 'hours' : 'minutes'; intervalValue.value = c.interval_minutes / (intervalUnit.value === 'days' ? 1440 : intervalUnit.value === 'hours' ? 60 : 1) }
 function showError(e: unknown) { const response = e as { response?: { data?: { message?: string } }; message?: string }; error.value = response.response?.data?.message || response.message || t('admin.pricingSync.loadError') }
-async function refresh() { if (polling || disposed) return; polling = true; try { const [c, history] = await Promise.all([pricingSyncAPI.getConfig(), pricingSyncAPI.listRuns()]); if (disposed) return; if (!dirty.value) hydrate(c); else savedConfig.value = c; runs.value = history; const id = selectedRun.value?.id ?? history[0]?.id; if (id) selectedRun.value = await pricingSyncAPI.getRun(id); error.value = '' } catch (e) { showError(e) } finally { polling = false } }
-async function refreshManually() { refreshing.value = true; try { await Promise.all([refresh(), loadDirectoryGroups(), loadDirectoryAccounts()]) } finally { refreshing.value = false } }
+function showActionError(e: unknown) {
+  showError(e)
+  if (!(e as { response?: unknown }).response) error.value += ` · ${t('admin.pricingSync.lifecycle.requestUnconfirmed')}`
+}
+function invalidateRefresh() { refreshSequence++; refreshPromise = undefined }
+function refresh(): Promise<void> {
+  if (disposed) return Promise.resolve()
+  if (pendingAction.value === 'save' || pendingAction.value === 'pause') return Promise.resolve()
+  if (refreshPromise) return refreshPromise
+  const request = ++refreshSequence
+  const selected = selectionSequence
+  const task = (async () => {
+    try {
+      const [c, history] = await Promise.all([pricingSyncAPI.getConfig(), pricingSyncAPI.listRuns()])
+      if (disposed || request !== refreshSequence) return
+      if (c.revision >= savedConfig.value.revision) {
+        if (!dirty.value && !busy.value) hydrate(c)
+        else savedConfig.value = { ...defaults, ...c }
+      }
+      const stoppingID = localStopping.value ?? (runningRun.value?.stop_requested_at ? runningRun.value.id : undefined)
+      runs.value = history
+      if (stoppingID && history.some(run => run.id === stoppingID && run.status !== 'running')) actionMessage.value = t('admin.pricingSync.lifecycle.stopFinished')
+      if (!history.some(run => run.id === localStopping.value && run.status === 'running')) localStopping.value = undefined
+      const id = followLatest.value ? history[0]?.id : pinnedRunID.value
+      if (id) {
+        const detail = await pricingSyncAPI.getRun(id)
+        if (disposed || request !== refreshSequence || selected !== selectionSequence) return
+        selectedRun.value = detail
+      }
+      if (disposed || request !== refreshSequence) return
+      stateReady.value = true; lastUpdated.value = Date.now(); refreshError.value = ''
+    } catch (e) {
+      if (!disposed && request === refreshSequence) {
+        const response = e as { response?: { data?: { message?: string } }; message?: string }
+        refreshError.value = response.response?.data?.message || response.message || t('admin.pricingSync.loadError')
+      }
+    }
+  })()
+  refreshPromise = task
+  void task.finally(() => { if (request === refreshSequence) refreshPromise = undefined })
+  return task
+}
+async function refreshManually() {
+  refreshing.value = true
+  // Directory lookups have their own loading/error state and must not hold up run controls.
+  void loadDirectoryGroups(); void loadDirectoryAccounts()
+  try { await refresh() } finally { refreshing.value = false }
+}
 async function loadDirectoryGroups() {
   try { directoryGroups.value = await getAllIncludingInactive(); groupLoadError.value = false } catch { groupLoadError.value = true }
 }
@@ -320,19 +398,103 @@ async function loadDirectoryAccounts(append = false) {
     if (!disposed && request === directoryRequest) directoryError.value = t('admin.pricingSync.directoryLoadError')
   } finally { if (request === directoryRequest) directoryLoading.value = false }
 }
-async function saveSettings() { if (!Number.isInteger(payload.value.ai_retry_count) || payload.value.ai_retry_count! < 0 || payload.value.ai_retry_count! > 10 || !Number.isInteger(payload.value.ai_retry_interval_seconds) || payload.value.ai_retry_interval_seconds! < 1 || payload.value.ai_retry_interval_seconds! > 300) { error.value = t('admin.pricingSync.retry.invalid'); activeSection.value = 'settings'; settingSection.value = 'ai'; return } if (!Number.isInteger(minutes.value) || minutes.value < 1 || minutes.value > 525600) { error.value = t('admin.pricingSync.invalidInterval'); return } if (payload.value.ai_enabled && (!payload.value.ai_api_key_id || !payload.value.ai_model?.trim())) { error.value = t('admin.pricingSync.ai.required'); return } if (scope.value === 'selected' && !payload.value.group_ids.length) { error.value = t('admin.pricingSync.selectGroup'); return } busy.value = true; pendingAction.value = 'save'; try { hydrate(await pricingSyncAPI.saveConfig(payload.value)); appStore.showSuccess(t('admin.pricingSync.saved')); error.value = ''; await refresh() } catch (e) { showError(e) } finally { busy.value = false; pendingAction.value = '' } }
+function acceptSaved(saved: PricingSyncConfig, submitted: PricingSyncConfig) {
+  if (editableKey(payload.value) === editableKey(submitted)) hydrate(saved)
+  else {
+    savedConfig.value = { ...defaults, ...saved }; draftBase.value = { ...defaults, ...saved }
+    form.value.revision = saved.revision; form.value.ai_owner_id = saved.ai_owner_id
+  }
+}
+async function saveSettings() {
+  if (busy.value || configConflict.value || stateStale.value) return
+  if (!Number.isInteger(payload.value.ai_retry_count) || payload.value.ai_retry_count! < 0 || payload.value.ai_retry_count! > 10 || !Number.isInteger(payload.value.ai_retry_interval_seconds) || payload.value.ai_retry_interval_seconds! < 1 || payload.value.ai_retry_interval_seconds! > 300) {
+    error.value = t('admin.pricingSync.retry.invalid'); activeSection.value = 'settings'; settingSection.value = 'ai'; return
+  }
+  if (!Number.isInteger(minutes.value) || minutes.value < 1 || minutes.value > 525600) { error.value = t('admin.pricingSync.invalidInterval'); return }
+  if (payload.value.ai_enabled && (!payload.value.ai_api_key_id || !payload.value.ai_model?.trim())) { error.value = t('admin.pricingSync.ai.required'); return }
+  if (scope.value === 'selected' && !payload.value.group_ids.length) { error.value = t('admin.pricingSync.selectGroup'); return }
+  const submitted = JSON.parse(JSON.stringify(payload.value)) as PricingSyncConfig
+  const wasRunning = isRunning.value
+  let unconfirmed = false
+  busy.value = true; pendingAction.value = 'save'; actionMessage.value = ''; invalidateRefresh()
+  try {
+    const saved = await pricingSyncAPI.saveConfig(submitted)
+    invalidateRefresh()
+    acceptSaved(saved, submitted)
+    if (runningRun.value) localStopping.value = runningRun.value.id
+    appStore.showSuccess(t('admin.pricingSync.saved'))
+    actionMessage.value = t(wasRunning ? 'admin.pricingSync.lifecycle.savedStopping' : 'admin.pricingSync.lifecycle.savedScheduled')
+    error.value = ''
+  } catch (e) { showActionError(e); unconfirmed = !(e as { response?: unknown }).response }
+  finally {
+    busy.value = false; pendingAction.value = ''; await refresh()
+    if (unconfirmed && !stateStale.value && editableKey(savedConfig.value) === editableKey(submitted)) {
+      // A lost response does not mean a committed save failed. Reconcile from
+      // the server while retaining any edits made after the request was sent.
+      acceptSaved(savedConfig.value, submitted)
+      error.value = ''; actionMessage.value = t('admin.pricingSync.lifecycle.saveConfirmed')
+    }
+  }
+}
 function openRun(preview: boolean, scope?: PricingSyncScope) { runPreview.value = preview; runScope.value = scope; runError.value = ''; runDialog.value = true }
 async function launch(scope?: PricingSyncScope) {
-  if (busy.value) return
-  busy.value = true; pendingAction.value = runPreview.value ? 'preview' : 'run'; runError.value = ''
+  if (busy.value || stateStale.value) return
+  if (isRunning.value || dirty.value || (!runPreview.value && !savedConfig.value.enabled)) {
+    runError.value = t(isRunning.value ? 'admin.pricingSync.lifecycle.runConflict' : dirty.value ? 'admin.pricingSync.redesign.actionBlockedDirty' : 'admin.pricingSync.redesign.actionBlockedDisabled'); return
+  }
+  busy.value = true; pendingAction.value = runPreview.value ? 'preview' : 'run'; runError.value = ''; actionMessage.value = ''
   try {
     const run = runPreview.value ? await pricingSyncAPI.preview(scope) : await pricingSyncAPI.run(scope)
-    selectedRun.value = run; activeSection.value = 'execution'; runDialog.value = false; await refresh()
-  } catch (e) { showError(e); runError.value = error.value }
+    invalidateRefresh(); selectionSequence++; followLatest.value = true; runs.value = [run, ...runs.value.filter(item => item.id !== run.id)]; selectedRun.value = run; activeSection.value = 'execution'; runDialog.value = false; await refresh()
+  } catch (e) { showActionError(e); runError.value = error.value; await refresh() }
   finally { busy.value = false; pendingAction.value = '' }
 }
-async function stopRun() { const run = runs.value.find(r => r.status === 'running'); if (!run) return; busy.value = true; pendingAction.value = 'stop'; try { await pricingSyncAPI.cancel(run.id); appStore.showSuccess(t('admin.pricingSync.stopRequested')); await refresh() } catch (e) { showError(e) } finally { busy.value = false; pendingAction.value = '' } }
-async function selectRun(id: number) { try { selectedRun.value = await pricingSyncAPI.getRun(id); error.value = '' } catch (e) { showError(e) } }
+async function stopRun() {
+  const run = runningRun.value
+  if (!run || busy.value || isStopping.value || stateStale.value) return
+  busy.value = true; pendingAction.value = 'stop'; actionMessage.value = ''; invalidateRefresh()
+  try {
+    await pricingSyncAPI.cancel(run.id)
+    localStopping.value = run.id
+    actionMessage.value = t('admin.pricingSync.lifecycle.stopAccepted')
+    error.value = ''; await refresh()
+  } catch (e) { showActionError(e); await refresh() }
+  finally { busy.value = false; pendingAction.value = '' }
+}
+async function pauseAutomation() {
+  if (busy.value || stateStale.value) return
+  busy.value = true; pendingAction.value = 'pause'; actionMessage.value = ''; invalidateRefresh()
+  try {
+    const saved = await pricingSyncAPI.pause()
+    invalidateRefresh()
+    const hadDraft = dirty.value
+    if (hadDraft) {
+      savedConfig.value = { ...defaults, ...saved }
+      if (editableKey({ ...draftBase.value, enabled: false }) === editableKey(saved)) {
+        draftBase.value = { ...defaults, ...saved }; form.value.revision = saved.revision
+        form.value.ai_owner_id = saved.ai_owner_id
+      }
+      form.value.enabled = false
+    } else hydrate(saved)
+    actionMessage.value = t('admin.pricingSync.lifecycle.pauseAccepted')
+    error.value = ''
+  } catch (e) { showActionError(e) }
+  finally { busy.value = false; pendingAction.value = ''; await refresh() }
+}
+async function selectRun(id: number, follow = false) {
+  const request = ++selectionSequence
+  followLatest.value = follow
+  pinnedRunID.value = follow ? undefined : id
+  try {
+    const record = await pricingSyncAPI.getRun(id)
+    if (!disposed && request === selectionSequence) { selectedRun.value = record; error.value = '' }
+  } catch (e) { if (!disposed && request === selectionSequence) showError(e) }
+}
+function returnToLatest() {
+  followLatest.value = true
+  const id = runs.value[0]?.id
+  if (id) void selectRun(id, true)
+}
 function toggleGroup(id: number) { form.value.group_ids = form.value.group_ids.includes(id) ? form.value.group_ids.filter(v => v !== id) : [...form.value.group_ids, id] }
 function platformLabel(platform: string) { return GROUP_PLATFORM_OPTIONS.find(option => option.value === platform)?.label || platform }
 function formatTime(value?: string | null) { if (!value || Number.isNaN(Date.parse(value)) || new Date(value).getFullYear() < 2000) return '—'; return new Date(value).toLocaleString() }
@@ -345,7 +507,7 @@ function badgeClass(value: string) { if (['completed', 'success', 'added', 'upda
 function dotClass(value: string) { if (value === 'success') return 'bg-emerald-500'; if (value === 'running') return 'animate-pulse bg-blue-500'; if (['failed', 'interrupted'].includes(value)) return 'bg-red-500'; return 'bg-gray-300 dark:bg-gray-600' }
 function priceLabel(field: string) { return t(`admin.pricingSync.priceFields.${field}`) }
 function displayPrice(value: unknown, field: string, billingMode?: unknown) { if (field === 'per_request_price' && typeof value === 'number') return `$${value}/${billingMode === 'video' ? t('admin.pricingSync.perSecond') : billingMode === 'image' ? t('admin.pricingSync.perImage') : t('admin.pricingSync.perRequest')}`; if (typeof value === 'number') return value === 0 ? '$0' : `$${Number((value * 1000000).toPrecision(8))}/1M`; return '—' }
-onMounted(async () => { await Promise.all([loadDirectoryGroups(), loadDirectoryAccounts(), refresh()]); if (disposed) return; timer = setInterval(() => { clock.value = Date.now(); void refresh() }, 4000) })
+onMounted(() => { void Promise.all([loadDirectoryGroups(), loadDirectoryAccounts(), refresh()]); timer = setInterval(() => { clock.value = Date.now(); void refresh() }, 4000) })
 onUnmounted(() => { disposed = true; directoryController?.abort(); if (directoryTimer) clearTimeout(directoryTimer); if (timer) clearInterval(timer) })
 </script>
 

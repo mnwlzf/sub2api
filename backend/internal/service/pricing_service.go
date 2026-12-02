@@ -343,27 +343,27 @@ type PricingRemoteClient interface {
 
 // LiteLLMRawEntry 用于解析原始JSON数据
 type LiteLLMRawEntry struct {
-	InputCostPerToken                   *float64 `json:"input_cost_per_token"`
-	InputCostPerTokenPriority           *float64 `json:"input_cost_per_token_priority"`
-	OutputCostPerToken                  *float64 `json:"output_cost_per_token"`
-	OutputCostPerTokenPriority          *float64 `json:"output_cost_per_token_priority"`
-	CacheCreationInputTokenCost         *float64 `json:"cache_creation_input_token_cost"`
-	CacheCreationInputTokenCostPriority *float64 `json:"cache_creation_input_token_cost_priority"`
-	CacheCreationInputTokenCostAbove1hr *float64 `json:"cache_creation_input_token_cost_above_1hr"`
-	CacheReadInputTokenCost             *float64 `json:"cache_read_input_token_cost"`
-	CacheReadInputTokenCostPriority     *float64 `json:"cache_read_input_token_cost_priority"`
-	LongContextInputTokenThreshold      *int     `json:"long_context_input_token_threshold"`
-	LongContextInputCostMultiplier      *float64 `json:"long_context_input_cost_multiplier"`
-	LongContextOutputCostMultiplier     *float64 `json:"long_context_output_cost_multiplier"`
-	SupportsServiceTier                 bool     `json:"supports_service_tier"`
-	LiteLLMProvider                     string   `json:"litellm_provider"`
-	Mode                                string   `json:"mode"`
-	SupportsPromptCaching               bool     `json:"supports_prompt_caching"`
-	OutputCostPerImage                  *float64 `json:"output_cost_per_image"`
-	OutputCostPerImageToken             *float64 `json:"output_cost_per_image_token"`
-	InputCostPerImageToken              *float64 `json:"input_cost_per_image_token"`
-	CacheReadInputImageTokenCost        *float64 `json:"cache_read_input_image_token_cost"`
-	CacheStorageCostPerTokenPerHour     *float64 `json:"cache_storage_cost_per_token_per_hour"`
+	InputCostPerToken                   *float64        `json:"input_cost_per_token"`
+	InputCostPerTokenPriority           *float64        `json:"input_cost_per_token_priority"`
+	OutputCostPerToken                  *float64        `json:"output_cost_per_token"`
+	OutputCostPerTokenPriority          *float64        `json:"output_cost_per_token_priority"`
+	CacheCreationInputTokenCost         *float64        `json:"cache_creation_input_token_cost"`
+	CacheCreationInputTokenCostPriority *float64        `json:"cache_creation_input_token_cost_priority"`
+	CacheCreationInputTokenCostAbove1hr *float64        `json:"cache_creation_input_token_cost_above_1hr"`
+	CacheReadInputTokenCost             *float64        `json:"cache_read_input_token_cost"`
+	CacheReadInputTokenCostPriority     *float64        `json:"cache_read_input_token_cost_priority"`
+	LongContextInputTokenThreshold      *int            `json:"long_context_input_token_threshold"`
+	LongContextInputCostMultiplier      *float64        `json:"long_context_input_cost_multiplier"`
+	LongContextOutputCostMultiplier     *float64        `json:"long_context_output_cost_multiplier"`
+	SupportsServiceTier                 bool            `json:"supports_service_tier"`
+	LiteLLMProvider                     string          `json:"litellm_provider"`
+	Mode                                string          `json:"mode"`
+	SupportsPromptCaching               bool            `json:"supports_prompt_caching"`
+	OutputCostPerImage                  *float64        `json:"output_cost_per_image"`
+	OutputCostPerImageToken             *float64        `json:"output_cost_per_image_token"`
+	InputCostPerImageToken              *float64        `json:"input_cost_per_image_token"`
+	CacheReadInputImageTokenCost        *float64        `json:"cache_read_input_image_token_cost"`
+	CacheStorageCostPerTokenPerHour     *float64        `json:"cache_storage_cost_per_token_per_hour"`
 	OffPeakPricing                      *OffPeakPricing `json:"off_peak_pricing"`
 }
 
@@ -538,12 +538,16 @@ func (s *PricingService) checkRemoteHashOnStartup() {
 
 // syncWithRemote 与远程同步（基于哈希校验）
 func (s *PricingService) syncWithRemote() error {
+	return s.syncWithRemoteContext(context.Background())
+}
+
+func (s *PricingService) syncWithRemoteContext(ctx context.Context) error {
 	// 如果配置了哈希URL，从远程获取哈希进行比对
 	if s.cfg.Pricing.HashURL != "" {
-		remoteHash, err := s.fetchRemoteHash()
+		remoteHash, err := s.fetchRemoteHashContext(ctx)
 		if err != nil {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Failed to fetch remote hash: %v", err)
-			return nil // 哈希获取失败不影响正常使用
+			return err // 保留已有目录，由调用者记录本次刷新失败。
 		}
 
 		s.mu.RLock()
@@ -553,7 +557,7 @@ func (s *PricingService) syncWithRemote() error {
 		if localHash == "" || remoteHash != localHash {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Remote hash differs (local=%s remote=%s), downloading new version...",
 				localHash[:min(8, len(localHash))], remoteHash[:min(8, len(remoteHash))])
-			return s.downloadPricingData()
+			return s.downloadPricingDataContext(ctx)
 		}
 		logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Hash check passed, no update needed")
 		return nil
@@ -563,7 +567,7 @@ func (s *PricingService) syncWithRemote() error {
 	pricingFile := s.getPricingFilePath()
 	info, err := os.Stat(pricingFile)
 	if err != nil {
-		return s.downloadPricingData()
+		return s.downloadPricingDataContext(ctx)
 	}
 
 	fileAge := time.Since(info.ModTime())
@@ -571,7 +575,7 @@ func (s *PricingService) syncWithRemote() error {
 
 	if fileAge > maxAge {
 		logger.LegacyPrintf("service.pricing", "[Pricing] File is %v old, downloading...", fileAge.Round(time.Hour))
-		return s.downloadPricingData()
+		return s.downloadPricingDataContext(ctx)
 	}
 
 	return nil
@@ -691,19 +695,23 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 
 // downloadPricingData 从远程下载价格数据
 func (s *PricingService) downloadPricingData() error {
+	return s.downloadPricingDataContext(context.Background())
+}
+
+func (s *PricingService) downloadPricingDataContext(parent context.Context) error {
 	remoteURL, err := s.validatePricingURL(s.cfg.Pricing.RemoteURL)
 	if err != nil {
 		return err
 	}
 	logger.LegacyPrintf("service.pricing", "[Pricing] Downloading from %s", remoteURL)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 
 	// 获取远程哈希（用于同步锚点，不作为完整性校验）
 	var remoteHash string
 	if strings.TrimSpace(s.cfg.Pricing.HashURL) != "" {
-		remoteHash, err = s.fetchRemoteHash()
+		remoteHash, err = s.fetchRemoteHashContext(ctx)
 		if err != nil {
 			logger.LegacyPrintf("service.pricing", "[Pricing] Failed to fetch remote hash (continuing): %v", err)
 		}
@@ -726,6 +734,9 @@ func (s *PricingService) downloadPricingData() error {
 	data, customFilesHash, err := s.buildPricingData(body)
 	if err != nil {
 		return fmt.Errorf("parse pricing data: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	// 保存到本地文件
@@ -1297,12 +1308,16 @@ func (s *PricingService) useFallbackPricing() error {
 
 // fetchRemoteHash 从远程获取哈希值
 func (s *PricingService) fetchRemoteHash() (string, error) {
+	return s.fetchRemoteHashContext(context.Background())
+}
+
+func (s *PricingService) fetchRemoteHashContext(parent context.Context) (string, error) {
 	hashURL, err := s.validatePricingURL(s.cfg.Pricing.HashURL)
 	if err != nil {
 		return "", err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 
 	hash, err := s.remoteClient.FetchHashText(ctx, hashURL)

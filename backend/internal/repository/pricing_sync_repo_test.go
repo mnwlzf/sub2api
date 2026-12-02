@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"testing"
 	"time"
@@ -167,5 +168,110 @@ func TestPricingSyncRepositoryUsesRecordedScopeForApplyInsteadOfSavedSchedule(t 
 	mock.ExpectRollback()
 	_, err = (&pricingSyncRepository{db: db}).Apply(context.Background(), service.PricingSyncApply{RunID: 1, ChannelID: 5, ExpectedUpdatedAt: now, GroupIDs: []int64{1}, Pricing: []service.ChannelModelPricing{{Platform: service.PlatformOpenAI, Models: []string{"test-model"}}}})
 	require.ErrorContains(t, err, "reached price write")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestPricingSyncRepositoryUnchangedSaveDoesNotInterruptOrReschedule(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	c := service.DefaultPricingSyncConfig()
+	c.Enabled = true
+	c.GroupIDs, c.Platforms = []int64{2, 1}, []string{"openai", "anthropic"}
+	next := time.Now().Add(time.Hour)
+	c.NextRunAt = &next
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(pricingSyncConfigRow(c))
+	mock.ExpectCommit()
+	c.GroupIDs, c.Platforms, c.LockedModels = []int64{1, 2, 1}, []string{"anthropic", "openai"}, nil
+	saved, err := (&pricingSyncRepository{db: db}).SaveConfig(context.Background(), c)
+	require.NoError(t, err)
+	require.Equal(t, c.Revision, saved.Revision)
+	require.True(t, c.NextRunAt.Equal(*saved.NextRunAt))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestPricingSyncRepositorySaveAndStopAreAtomic(t *testing.T) {
+	for _, failStop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stop_error_%t", failStop), func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			c := service.DefaultPricingSyncConfig()
+			mock.ExpectBegin()
+			mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(pricingSyncConfigRow(c))
+			mock.ExpectExec(`UPDATE model_pricing_sync_config SET config=`).WillReturnResult(sqlmock.NewResult(0, 1))
+			if failStop {
+				mock.ExpectExec(regexp.QuoteMeta(pricingSyncStopSQL)).WithArgs("configuration_changed").WillReturnError(errors.New("stop write failed"))
+				mock.ExpectRollback()
+			} else {
+				mock.ExpectExec(regexp.QuoteMeta(pricingSyncStopSQL)).WithArgs("configuration_changed").WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+			}
+			c.Enabled = true
+			saved, err := (&pricingSyncRepository{db: db}).SaveConfig(context.Background(), c)
+			if failStop {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, int64(1), saved.Revision)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestPricingSyncRepositoryRestartDeferralIsFenced(t *testing.T) {
+	for _, affected := range []int64{0, 1} {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		c := service.DefaultPricingSyncConfig()
+		c.Revision = 9
+		due, next := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+		c.NextRunAt = &due
+		mock.ExpectExec(`UPDATE model_pricing_sync_config SET next_run_at=.*revision=\$2 AND next_run_at IS NOT DISTINCT FROM \$3`).WithArgs(next, c.Revision, c.NextRunAt).WillReturnResult(sqlmock.NewResult(0, affected))
+		err = (&pricingSyncRepository{db: db}).DeferNextRun(context.Background(), c, next)
+		if affected == 0 {
+			require.ErrorIs(t, err, service.ErrPricingSyncConflict)
+		} else {
+			require.NoError(t, err)
+		}
+		require.NoError(t, mock.ExpectationsWereMet())
+		_ = db.Close()
+	}
+}
+
+func TestPricingSyncRepositoryStopIsIdempotentAndDefersOnlyOnce(t *testing.T) {
+	for _, affected := range []int64{0, 1} {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		c := service.DefaultPricingSyncConfig()
+		c.Enabled = true
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(pricingSyncConfigRow(c))
+		mock.ExpectExec(regexp.QuoteMeta(pricingSyncStopSQL+` AND id=$2 AND NOT cancel_requested`)).WithArgs("manual_stop", int64(7)).WillReturnResult(sqlmock.NewResult(0, affected))
+		if affected == 1 {
+			mock.ExpectExec(`UPDATE model_pricing_sync_config SET next_run_at=GREATEST\(COALESCE`).WithArgs(c.IntervalMinutes).WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectCommit()
+		require.NoError(t, (&pricingSyncRepository{db: db}).RequestStop(context.Background(), 7))
+		require.NoError(t, mock.ExpectationsWereMet())
+		_ = db.Close()
+	}
+}
+
+func TestPricingSyncRepositoryNewGroupCannotBypassManualStopDeferral(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	c := service.DefaultPricingSyncConfig()
+	c.Enabled, c.ScheduleNote = true, "manual_stop_deferred"
+	next := time.Now().Add(time.Hour)
+	c.NextRunAt = &next
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(pricingSyncConfigRow(c))
+	mock.ExpectRollback()
+	_, _, err = (&pricingSyncRepository{db: db}).StartRun(context.Background(), "new_group", false, false)
+	require.ErrorIs(t, err, service.ErrPricingSyncBusy)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

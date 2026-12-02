@@ -11,6 +11,8 @@ export interface PricingSyncConfig {
   locked_models: string[]
   revision: number
   next_run_at: string | null
+  schedule_note?: string
+  schedule_deferred_at?: string | null
   probe_enabled?: boolean
   ai_enabled?: boolean
   ai_api_key_id?: number
@@ -59,6 +61,7 @@ export interface PricingSyncRun {
   scope_overridden?: boolean
   id: number; trigger: string; preview: boolean; status: string; started_at: string
   finished_at?: string; heartbeat_at: string; current: string
+  stop_requested_at?: string; stop_reason?: string
   groups_total: number; groups_done: number; accounts_total: number; accounts_done: number
   created: number; added: number; updated: number; skipped: number; warnings: number
   removed?: number
@@ -90,6 +93,7 @@ export const pricingSyncAPI = {
   async aiTest(keyID: number, model: string) { return (await apiClient.post('/admin/pricing-sync/ai/test', { key_id: keyID, model }, { timeout: 75000 })).data },
   async getConfig() { return (await apiClient.get<PricingSyncConfig>('/admin/pricing-sync/config')).data },
   async saveConfig(value: PricingSyncConfig) { return (await apiClient.put<PricingSyncConfig>('/admin/pricing-sync/config', value)).data },
+  async pause() { return (await apiClient.post<PricingSyncConfig>('/admin/pricing-sync/pause')).data },
   async listRuns() { return (await apiClient.get<PricingSyncRun[]>('/admin/pricing-sync/runs')).data },
   async getRun(id: number) { return (await apiClient.get<PricingSyncRun>(`/admin/pricing-sync/runs/${id}`)).data },
   async run(scope?: PricingSyncScope) { return (await apiClient.post<PricingSyncRun>('/admin/pricing-sync/run', scope ? { scope } : {})).data },

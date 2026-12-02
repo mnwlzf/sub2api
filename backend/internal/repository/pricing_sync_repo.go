@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,6 +182,21 @@ func (r *pricingSyncRepository) GetConfig(ctx context.Context) (service.PricingS
 	return readPricingSyncConfig(ctx, r.db, false)
 }
 
+func pricingSyncConfigKey(c service.PricingSyncConfig) string {
+	// Scope collections are sets. Order and null versus [] must not restart work.
+	c.GroupIDs = append([]int64{}, c.GroupIDs...)
+	c.Platforms = append([]string{}, c.Platforms...)
+	c.LockedModels = append([]string{}, c.LockedModels...)
+	slices.Sort(c.GroupIDs)
+	slices.Sort(c.Platforms)
+	slices.Sort(c.LockedModels)
+	c.GroupIDs = slices.Compact(c.GroupIDs)
+	c.Platforms = slices.Compact(c.Platforms)
+	c.LockedModels = slices.Compact(c.LockedModels)
+	raw, _ := json.Marshal(c)
+	return string(raw)
+}
+
 func (r *pricingSyncRepository) SaveConfig(ctx context.Context, c service.PricingSyncConfig) (service.PricingSyncConfig, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -194,8 +210,15 @@ func (r *pricingSyncRepository) SaveConfig(ctx context.Context, c service.Pricin
 	if current.Revision != c.Revision {
 		return c, service.ErrPricingSyncConflict
 	}
+	// Server-owned scheduling fields cannot be changed by a client. An unchanged
+	// save must not interrupt a run or move its schedule.
+	c.NextRunAt, c.ScheduleNote, c.ScheduleDeferredAt = current.NextRunAt, current.ScheduleNote, current.ScheduleDeferredAt
+	if pricingSyncConfigKey(current) == pricingSyncConfigKey(c) {
+		return current, tx.Commit()
+	}
 	next := time.Now().Add(time.Duration(c.IntervalMinutes) * time.Minute)
 	c.Revision++
+	c.ScheduleNote, c.ScheduleDeferredAt = "", nil
 	c.NextRunAt = nil
 	if c.Enabled {
 		c.NextRunAt = &next
@@ -208,13 +231,24 @@ func (r *pricingSyncRepository) SaveConfig(ctx context.Context, c service.Pricin
 	if err != nil {
 		return c, err
 	}
+	_, err = tx.ExecContext(ctx, pricingSyncStopSQL, "configuration_changed")
+	if err != nil {
+		return c, err
+	}
 	return c, tx.Commit()
 }
 
 // DeferNextRun 只推进下次执行时间，不修改 config/revision：重启顺延不应让后台管理页
 // 里正在编辑的设置变成过期快照（那样保存会直接 409）。
-func (r *pricingSyncRepository) DeferNextRun(ctx context.Context, next time.Time) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_config SET next_run_at=$1,updated_at=NOW() WHERE id=1`, next)
+func (r *pricingSyncRepository) DeferNextRun(ctx context.Context, expected service.PricingSyncConfig, next time.Time) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_config SET next_run_at=$1,config=config || jsonb_build_object('schedule_note','restart_deferred','schedule_deferred_at',NOW()),updated_at=NOW() WHERE id=1 AND revision=$2 AND next_run_at IS NOT DISTINCT FROM $3::timestamptz AND (config->>'enabled')::boolean`, next, expected.Revision, expected.NextRunAt)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != 1 {
+		return service.ErrPricingSyncConflict
+	}
 	return err
 }
 
@@ -233,6 +267,9 @@ func (r *pricingSyncRepository) StartRun(ctx context.Context, trigger string, pr
 		return nil, c, service.ErrPricingSyncDisabled
 	}
 	if scheduled && trigger != "new_group" && c.NextRunAt != nil && time.Now().Before(*c.NextRunAt) {
+		return nil, c, service.ErrPricingSyncBusy
+	}
+	if trigger == "new_group" && c.ScheduleNote == "manual_stop_deferred" && c.NextRunAt != nil && time.Now().Before(*c.NextRunAt) {
 		return nil, c, service.ErrPricingSyncBusy
 	}
 	// A dead process must not leave a permanent running task. Only the holder of
@@ -269,7 +306,7 @@ func (r *pricingSyncRepository) StartRun(ctx context.Context, trigger string, pr
 		return nil, c, err
 	}
 	if !preview {
-		_, err = tx.ExecContext(ctx, `UPDATE model_pricing_sync_config SET next_run_at=NOW()+$1 * INTERVAL '1 minute' WHERE id=1`, c.IntervalMinutes)
+		_, err = tx.ExecContext(ctx, `UPDATE model_pricing_sync_config SET next_run_at=NOW()+$1 * INTERVAL '1 minute',config=config-'schedule_note'-'schedule_deferred_at' WHERE id=1`, c.IntervalMinutes)
 		if err != nil {
 			return nil, c, err
 		}
@@ -285,7 +322,7 @@ func (r *pricingSyncRepository) SaveRun(ctx context.Context, run *service.Pricin
 	if err != nil {
 		return err
 	}
-	result, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_runs SET result=$1::jsonb || jsonb_build_object('channel_commits',COALESCE(result->'channel_commits','[]'::jsonb),'range_updates',COALESCE(result->'range_updates','[]'::jsonb)),status=$2,finished_at=$3 WHERE id=$4 AND status='running' AND heartbeat_at >= NOW()-INTERVAL '2 minutes'`, raw, run.Status, run.FinishedAt, run.ID)
+	result, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_runs SET result=$1::jsonb || jsonb_build_object('channel_commits',COALESCE(result->'channel_commits','[]'::jsonb),'range_updates',COALESCE(result->'range_updates','[]'::jsonb)) || jsonb_strip_nulls(jsonb_build_object('stop_requested_at',result->'stop_requested_at','stop_reason',result->'stop_reason')) || CASE WHEN cancel_requested AND $2 IN ('completed','completed_with_warnings') THEN jsonb_build_object('current','cancelled') ELSE '{}'::jsonb END,status=CASE WHEN cancel_requested AND $2 IN ('completed','completed_with_warnings') THEN 'cancelled' ELSE $2 END,finished_at=$3 WHERE id=$4 AND status='running' AND heartbeat_at >= NOW()-INTERVAL '2 minutes'`, raw, run.Status, run.FinishedAt, run.ID)
 	if err != nil {
 		return err
 	}
@@ -382,9 +419,35 @@ func (r *pricingSyncRepository) ListRuns(ctx context.Context) ([]service.Pricing
 	return runs, rows.Err()
 }
 
+const pricingSyncStopSQL = `UPDATE model_pricing_sync_runs SET cancel_requested=TRUE,result=result || jsonb_build_object('stop_requested_at',COALESCE(result->'stop_requested_at',to_jsonb(NOW())),'stop_reason',COALESCE(result->>'stop_reason',$1::text)) WHERE status='running'`
+
 func (r *pricingSyncRepository) RequestStop(ctx context.Context, id int64) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_runs SET cancel_requested=TRUE WHERE id=$1 AND status='running'`, id)
-	return err
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Match Apply's config -> run lock order. Once this transaction commits,
+	// subsequent writes are fenced and the next scheduled run has breathing room.
+	c, err := readPricingSyncConfig(ctx, tx, true)
+	if err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, pricingSyncStopSQL+` AND id=$2 AND NOT cancel_requested`, "manual_stop", id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 1 && c.Enabled {
+		_, err = tx.ExecContext(ctx, `UPDATE model_pricing_sync_config SET next_run_at=GREATEST(COALESCE(next_run_at,NOW()),NOW()+$1 * INTERVAL '1 minute'),config=config || jsonb_build_object('schedule_note','manual_stop_deferred','schedule_deferred_at',NOW()),updated_at=NOW() WHERE id=1`, c.IntervalMinutes)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *pricingSyncRepository) ShouldStop(ctx context.Context, id, revision int64, preview bool) (bool, error) {

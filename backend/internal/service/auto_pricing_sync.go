@@ -32,6 +32,8 @@ type PricingSyncConfig struct {
 	LockedModels           []string   `json:"locked_models"`
 	Revision               int64      `json:"revision"`
 	NextRunAt              *time.Time `json:"next_run_at"`
+	ScheduleNote           string     `json:"schedule_note,omitempty"`
+	ScheduleDeferredAt     *time.Time `json:"schedule_deferred_at,omitempty"`
 	ProbeEnabled           bool       `json:"probe_enabled"`
 	AIEnabled              bool       `json:"ai_enabled"`
 	AIAPIKeyID             int64      `json:"ai_api_key_id"`
@@ -95,6 +97,8 @@ type PricingSyncRun struct {
 	StartedAt       time.Time                  `json:"started_at"`
 	FinishedAt      *time.Time                 `json:"finished_at,omitempty"`
 	HeartbeatAt     time.Time                  `json:"heartbeat_at"`
+	StopRequestedAt *time.Time                 `json:"stop_requested_at,omitempty"`
+	StopReason      string                     `json:"stop_reason,omitempty"`
 	Current         string                     `json:"current"`
 	GroupsTotal     int                        `json:"groups_total"`
 	GroupsDone      int                        `json:"groups_done"`
@@ -151,7 +155,7 @@ type PricingSyncRepository interface {
 	GetConfig(context.Context) (PricingSyncConfig, error)
 	SaveConfig(context.Context, PricingSyncConfig) (PricingSyncConfig, error)
 	// DeferNextRun 只推进 next_run_at，不动 revision：重启后顺延周期不能影响后台管理页正在编辑的设置。
-	DeferNextRun(context.Context, time.Time) error
+	DeferNextRun(context.Context, PricingSyncConfig, time.Time) error
 	StartRun(context.Context, string, bool, bool, ...*PricingSyncScope) (*PricingSyncRun, PricingSyncConfig, error)
 	SaveRun(context.Context, *PricingSyncRun) error
 	Heartbeat(context.Context, int64) error
@@ -196,10 +200,6 @@ type PricingSyncService struct {
 	startedAt time.Time
 }
 
-// pricingSyncStartupGrace 是重启补跑抑制窗口：进程刚启动的这段时间内发现任务已到期，
-// 只把 next_run_at 顺延一个周期，不立即执行，避免一次部署就触发业务写价。
-const pricingSyncStartupGrace = 2 * time.Minute
-
 func NewPricingSyncService(repo PricingSyncRepository, groups GroupRepository, accounts AccountRepository, channels ChannelRepository, fetcher *AccountTestService, pricing *PricingService, billing *BillingService, channelService *ChannelService) *PricingSyncService {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &PricingSyncService{repo: repo, groups: groups, accounts: accounts, channels: channels, fetcher: fetcher, pricing: pricing, billing: billing, channelService: channelService, ctx: ctx, cancel: cancel, fetchFX: fetchPricingSyncFXRate, startedAt: time.Now()}
@@ -221,6 +221,9 @@ func (s *PricingSyncService) Start() {
 			}
 			s.knownGroups = known
 		}
+		// Reconcile the persisted schedule as soon as service initialization is
+		// complete; waiting for the first ticker made the UI appear idle at boot.
+		s.tick()
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -274,7 +277,7 @@ func (s *PricingSyncService) tick() {
 		}
 		return
 	}
-	if newGroup {
+	if newGroup && c.ScheduleNote != "manual_stop_deferred" {
 		if _, err := s.Launch(ctx, "new_group", false, false); err != nil {
 			return
 		}
@@ -289,28 +292,24 @@ func (s *PricingSyncService) Config(ctx context.Context) (PricingSyncConfig, err
 	return s.repo.GetConfig(ctx)
 }
 
-// deferStartupCatchUp 判断这次到期是否应当「不补跑」。部署或重启后进程会立刻 tick，
-// 此时若数据库里的 next_run_at 已经过期，会马上补跑一轮，把运营者正在改的价格/设置冲掉。
-// 因此进程启动的宽限期内只把 next_run_at 顺延一个周期；停机超过一整个周期说明积压已久，
-// 仍按补跑处理，避免长期停摆后再也不执行。
+// Only schedules already overdue at process startup are deferred. A short interval
+// that becomes due after startup must run normally, regardless of uptime.
 func (s *PricingSyncService) deferStartupCatchUp(ctx context.Context, c PricingSyncConfig) bool {
 	s.mu.Lock()
 	startedAt := s.startedAt
 	s.mu.Unlock()
-	if startedAt.IsZero() || time.Since(startedAt) > pricingSyncStartupGrace {
+	if startedAt.IsZero() || (c.NextRunAt != nil && c.NextRunAt.After(startedAt)) {
 		return false
 	}
 	if c.IntervalMinutes <= 0 {
 		return false
 	}
 	interval := time.Duration(c.IntervalMinutes) * time.Minute
-	if c.NextRunAt != nil && time.Since(*c.NextRunAt) > interval {
-		return false
-	}
 	next := time.Now().Add(interval)
-	if err := s.repo.DeferNextRun(ctx, next); err != nil {
+	if err := s.repo.DeferNextRun(ctx, c, next); err != nil {
 		logger.LegacyPrintf("service.pricing_sync", "[PricingSync] Startup defer skipped: %v", err)
-		return false
+		// A failed or raced deferral must never fall through to a write task.
+		return true
 	}
 	logger.LegacyPrintf("service.pricing_sync", "[PricingSync] Startup deferred an overdue run to %s (interval %dm)", next.Format(time.RFC3339), c.IntervalMinutes)
 	return true
@@ -324,6 +323,23 @@ func (s *PricingSyncService) GetRun(ctx context.Context, id int64) (*PricingSync
 }
 func (s *PricingSyncService) Cancel(ctx context.Context, id int64) error {
 	return s.repo.RequestStop(ctx, id)
+}
+
+// Pause only changes the persisted enable switch, never a browser draft. It must
+// work even if an AI key has since expired or the rest of a draft is invalid.
+func (s *PricingSyncService) Pause(ctx context.Context) (PricingSyncConfig, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		c, err := s.repo.GetConfig(ctx)
+		if err != nil {
+			return c, err
+		}
+		c.Enabled = false
+		saved, err := s.repo.SaveConfig(ctx, c)
+		if !errors.Is(err, ErrPricingSyncConflict) {
+			return saved, err
+		}
+	}
+	return PricingSyncConfig{}, ErrPricingSyncConflict
 }
 
 func (s *PricingSyncService) SaveConfig(ctx context.Context, c PricingSyncConfig) (PricingSyncConfig, error) {
@@ -400,21 +416,37 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Hour)
 	defer cancel()
 	done := make(chan struct{})
-	var leaseLost bool
+	var controlErr error
 	var leaseMu sync.Mutex
 	go func() {
 		tick := time.NewTicker(10 * time.Second)
 		defer tick.Stop()
+		control := time.NewTicker(2 * time.Second)
+		defer control.Stop()
 		for {
 			select {
 			case <-done:
 				return
 			case <-ctx.Done():
 				return
+			case <-control.C:
+				controlCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+				requested, err := s.repo.ShouldStop(controlCtx, run.ID, c.Revision, run.Preview)
+				stop()
+				if err != nil || requested {
+					if err != nil && ctx.Err() == nil {
+						leaseMu.Lock()
+						controlErr = errors.New("无法确认任务控制状态，为避免继续写入已终止任务，本轮已停止；请检查数据库连接后重试")
+						leaseMu.Unlock()
+						logger.LegacyPrintf("service.pricing_sync", "[PricingSync] Run %d control check failed: %v", run.ID, err)
+					}
+					cancel()
+					return
+				}
 			case <-tick.C:
 				if err := s.repo.Heartbeat(ctx, run.ID); err != nil {
 					leaseMu.Lock()
-					leaseLost = true
+					controlErr = errors.New("任务心跳更新失败，为避免失去执行权后继续处理，本轮已停止；请检查数据库连接后重试")
 					leaseMu.Unlock()
 					cancel()
 					return
@@ -464,6 +496,19 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		return nil
 	}
 	finish := func(status string, err error) {
+		leaseMu.Lock()
+		monitorErr := controlErr
+		leaseMu.Unlock()
+		if monitorErr != nil {
+			status, err = "failed", monitorErr
+		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			status, err = "failed", errors.New("本轮执行超过两小时上限，已停止后续处理；已提交结果保留，请缩小执行范围后重试")
+		} else if errors.Is(ctx.Err(), context.Canceled) {
+			status, err = "cancelled", context.Canceled
+		} else if status == "cancelled" && !errors.Is(err, context.Canceled) {
+			// A failed safety check is an execution failure, not a user stop.
+			status = "failed"
+		}
 		unwrittenReason := pricingSyncUnwrittenModelReason(run, status, err)
 		for i := range run.Rebuilds {
 			if run.Rebuilds[i].Status == "planned" || run.Rebuilds[i].Status == "checking" {
@@ -507,7 +552,9 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				}
 			}
 		}
-		_ = persist()
+		if err := persist(); err != nil {
+			logger.LegacyPrintf("service.pricing_sync", "[PricingSync] Run %d final state could not be saved: %v", run.ID, err)
+		}
 	}
 	defer func() {
 		if r := recover(); r != nil {
@@ -526,9 +573,13 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 	// Refresh only through the existing catalog policy (remote hash/update interval).
 	// Local-only setups remain local; this task never substitutes a new source.
 	if s.pricing.cfg != nil && strings.TrimSpace(s.pricing.cfg.Pricing.RemoteURL) != "" {
-		if err := s.pricing.syncWithRemote(); err != nil {
+		if err := s.pricing.syncWithRemoteContext(ctx); err != nil {
 			add(PricingSyncDetail{Kind: "catalog", Status: "warning", Source: "catalog", Message: "价格源刷新失败，使用系统上次成功加载的价格目录；目录时间见本次任务信息"})
 		}
+	}
+	if err := check(); err != nil {
+		finish("cancelled", err)
+		return
 	}
 	s.pricing.reloadIfCustomFilesChanged()
 	aliases, aliasErr := s.pricingSyncAliases(ctx)
@@ -1167,6 +1218,10 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		}
 	}
 	run.Steps[4].Status = "success"
+	if err := check(); err != nil {
+		finish("cancelled", err)
+		return
+	}
 	if err := stage(5, "渠道缓存和鉴权缓存已刷新，模型广场按现有可见性规则读取结果"); err != nil {
 		finish("failed", err)
 		return
@@ -1175,13 +1230,6 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		run.Steps[5].Message = "预览完成，未修改渠道、限制模型或模型广场"
 	}
 	run.Steps[5].Status = "success"
-	leaseMu.Lock()
-	lost := leaseLost
-	leaseMu.Unlock()
-	if lost {
-		finish("failed", errors.New("任务执行权已丢失，请重新执行"))
-		return
-	}
 	status := "completed"
 	if run.Warnings > 0 {
 		status = "completed_with_warnings"

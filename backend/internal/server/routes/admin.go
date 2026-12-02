@@ -899,6 +899,7 @@ func registerPricingSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	sync.POST("/ai/test", h.Admin.PricingSync.AITest)
 	sync.GET("/config", h.Admin.PricingSync.GetConfig)
 	sync.PUT("/config", h.Admin.PricingSync.SaveConfig)
+	sync.POST("/pause", h.Admin.PricingSync.Pause)
 	sync.GET("/runs", h.Admin.PricingSync.ListRuns)
 	sync.GET("/runs/:id", h.Admin.PricingSync.GetRun)
 	sync.POST("/run", h.Admin.PricingSync.Run)

@@ -3,7 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PricingSyncView from '@/views/admin/PricingSyncView.vue'
 
-const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), saveConfig: vi.fn(), listRuns: vi.fn(), getRun: vi.fn(), run: vi.fn(), preview: vi.fn(), cancel: vi.fn(), success: vi.fn(), listAccounts: vi.fn(), getGroups: vi.fn() }))
+const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), saveConfig: vi.fn(), pause: vi.fn(), listRuns: vi.fn(), getRun: vi.fn(), run: vi.fn(), preview: vi.fn(), cancel: vi.fn(), success: vi.fn(), listAccounts: vi.fn(), getGroups: vi.fn() }))
 vi.mock('@/api/admin/pricingSync', () => ({ pricingSyncAPI: mocks }))
 vi.mock('@/api/admin/groups', () => ({ default: {}, getAllIncludingInactive: mocks.getGroups }))
 vi.mock('@/api/admin/accounts', () => ({ default: {}, list: mocks.listAccounts }))
@@ -17,7 +17,7 @@ function button(wrapper: ReturnType<typeof mountView>, key: string) { return wra
 async function confirmRun() { document.body.querySelector<HTMLButtonElement>('[data-testid="confirm-run"]')!.click(); await flushPromises() }
 
 describe('PricingSyncView', () => {
-  beforeEach(() => { vi.clearAllMocks(); mocks.getGroups.mockResolvedValue([{ id: 1, name: 'OAuth group', platform: 'openai', status: 'active' }, { id: 2, name: 'Relay group', platform: 'anthropic', status: 'active' }]); mocks.listAccounts.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 }); mocks.getConfig.mockResolvedValue(config()); mocks.listRuns.mockResolvedValue([]); mocks.getRun.mockResolvedValue(run()); mocks.preview.mockResolvedValue({ ...run(), preview: true }); mocks.saveConfig.mockImplementation(async value => ({ ...value, revision: value.revision + 1 })); mocks.run.mockResolvedValue(run()); mocks.cancel.mockResolvedValue({}) })
+  beforeEach(() => { vi.clearAllMocks(); mocks.getGroups.mockResolvedValue([{ id: 1, name: 'OAuth group', platform: 'openai', status: 'active' }, { id: 2, name: 'Relay group', platform: 'anthropic', status: 'active' }]); mocks.listAccounts.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 }); mocks.getConfig.mockResolvedValue(config()); mocks.listRuns.mockResolvedValue([]); mocks.getRun.mockResolvedValue(run()); mocks.preview.mockResolvedValue({ ...run(), preview: true }); mocks.saveConfig.mockImplementation(async value => ({ ...value, revision: value.revision + 1 })); mocks.pause.mockResolvedValue({ ...config(), enabled: false, revision: 1 }); mocks.run.mockResolvedValue(run()); mocks.cancel.mockResolvedValue({}) })
 
   it('shows removed prices without an after card and keeps pending deletions distinct', async () => {
     const value = { ...run(), removed: 1, rebuilds: [{ channel_id: 10, name: 'Shared', complete: true, status: 'saved', checked: 1, message: 'All accounts checked', removed: 1, protected: 0, undetermined: 0 }], details: [
@@ -364,9 +364,9 @@ describe('PricingSyncView', () => {
       }
       await wrapper.get('[data-testid="section-settings"]').trigger('click')
       await wrapper.get('[data-testid="sync-enabled"]').setValue(true)
-      await button(wrapper, 'save').trigger('click'); await flushPromises()
+      await button(wrapper, 'lifecycle.saveAndStop').trigger('click'); await flushPromises()
       expect(wrapper.get('#sync-settings').isVisible()).toBe(true)
-      await button(wrapper, 'stop').trigger('click'); await flushPromises()
+      expect(button(wrapper, 'stopping').exists()).toBe(true)
       expect(wrapper.get('#sync-settings').isVisible()).toBe(true)
     } finally {
       wrapper.unmount()
@@ -391,10 +391,177 @@ describe('PricingSyncView', () => {
       mocks.getConfig.mockRejectedValueOnce(new Error('Refresh failed'))
       await button(wrapper, 'refresh').trigger('click'); await flushPromises()
       expect(pane.scrollTop).toBe(0)
-      expect(wrapper.get('[role="alert"]').text()).toBe('Refresh failed')
+      expect(wrapper.get('[data-testid="refresh-error"]').text()).toContain('Refresh failed')
     } finally {
       wrapper.unmount()
     }
+  })
+
+  it('treats a draft changed back to its saved values as clean after polling', async () => {
+    const fullConfig = { ...config(), probe_enabled: false, ai_enabled: false, ai_api_key_id: 0, ai_model: '', ai_owner_id: 0, ai_retry_count: 3, ai_retry_interval_seconds: 10 }
+    mocks.getConfig.mockResolvedValue(fullConfig)
+    const wrapper = mountView(); await flushPromises()
+    try {
+      await wrapper.get('[data-testid="sync-enabled"]').setValue(true)
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      await wrapper.get('[data-testid="sync-enabled"]').setValue(false)
+      expect(wrapper.text()).not.toContain('admin.pricingSync.redesign.actionBlockedDirty')
+      expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    } finally { wrapper.unmount() }
+  })
+
+  it('ignores an older config poll after saving newer settings', async () => {
+    let serverConfig = { ...config(), probe_enabled: false, ai_enabled: false, ai_api_key_id: 0, ai_model: '', ai_owner_id: 0, ai_retry_count: 3, ai_retry_interval_seconds: 10 }
+    let resolveOld!: (value: ReturnType<typeof config>) => void
+    mocks.getConfig.mockImplementation(async () => serverConfig)
+    mocks.saveConfig.mockImplementation(async value => { serverConfig = { ...value, revision: value.revision + 1 }; return serverConfig })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      mocks.getConfig.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
+      await button(wrapper, 'refresh').trigger('click')
+      await wrapper.get('[data-testid="sync-enabled"]').setValue(true)
+      await button(wrapper, 'save').trigger('click'); await flushPromises()
+      expect(wrapper.get('[data-testid="sync-enabled"]').element).toHaveProperty('checked', true)
+      resolveOld(config()); await flushPromises()
+      expect(wrapper.get('[data-testid="sync-enabled"]').element).toHaveProperty('checked', true)
+      expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+    } finally { wrapper.unmount() }
+  })
+
+  it('follows new executions automatically and pins a selected history run', async () => {
+    const oldRun = run()
+    const newRun = { ...run('running'), id: 8 }
+    mocks.listRuns.mockResolvedValue([oldRun]); mocks.getRun.mockImplementation(async id => id === 8 ? newRun : oldRun)
+    const wrapper = mountView(); await flushPromises()
+    try {
+      mocks.listRuns.mockResolvedValue([newRun, oldRun])
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(mocks.getRun).toHaveBeenLastCalledWith(8)
+      expect(wrapper.text()).toContain('#8')
+      await wrapper.get('[data-testid="section-history"]').trigger('click')
+      await wrapper.findAll('button').filter(item => item.text() === 'admin.pricingSync.view')[1]!.trigger('click'); await flushPromises()
+      expect(wrapper.get('[data-testid="history-pinned"]').text()).toContain('#7')
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(mocks.getRun).toHaveBeenLastCalledWith(7)
+      await button(wrapper, 'lifecycle.followLatest').trigger('click'); await flushPromises()
+      expect(mocks.getRun).toHaveBeenLastCalledWith(8)
+      expect(wrapper.find('[data-testid="history-pinned"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps a visible stopping state until the worker confirms cancellation', async () => {
+    let finishStop!: () => void
+    mocks.listRuns.mockResolvedValue([run('running')]); mocks.getRun.mockResolvedValue(run('running'))
+    mocks.cancel.mockReturnValue(new Promise(resolve => { finishStop = () => resolve({}) }))
+    const wrapper = mountView(); await flushPromises()
+    try {
+      await button(wrapper, 'stop').trigger('click')
+      expect(button(wrapper, 'stopping').attributes('disabled')).toBeDefined()
+      expect(wrapper.text()).toContain('admin.pricingSync.lifecycle.stopping')
+      finishStop(); await flushPromises()
+      expect(wrapper.get('[data-testid="stop-progress"]').text()).toContain('admin.pricingSync.lifecycle.stopWaiting')
+      mocks.listRuns.mockResolvedValue([run('cancelled')]); mocks.getRun.mockResolvedValue(run('cancelled'))
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(wrapper.find('[data-testid="stop-progress"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('admin.pricingSync.lifecycle.stopFinished')
+    } finally { wrapper.unmount() }
+  })
+
+  it('pauses scheduling using the last saved scope while preserving other draft fields', async () => {
+    mocks.getConfig.mockResolvedValue({ ...config(), enabled: true })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      await wrapper.get('[data-testid="sync-enabled"]').setValue(false)
+      await wrapper.get('[data-testid="sync-platform-scope"]').setValue('openai')
+      await wrapper.get('[data-testid="pause-automation"]').trigger('click'); await flushPromises()
+      expect(mocks.pause).toHaveBeenCalledOnce(); expect(mocks.saveConfig).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('admin.pricingSync.lifecycle.pauseAccepted')
+      expect((wrapper.get('[data-testid="sync-platform-scope"]').element as HTMLSelectElement).value).toBe('openai')
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps edits made while a save request is in flight as a new draft', async () => {
+    let finishSave!: () => void
+    mocks.saveConfig.mockImplementation(value => new Promise(resolve => {
+      finishSave = () => {
+        const saved = { ...value, revision: value.revision + 1 }
+        mocks.getConfig.mockResolvedValue(saved); resolve(saved)
+      }
+    }))
+    const wrapper = mountView(); await flushPromises()
+    try {
+      await wrapper.get('[data-testid="sync-enabled"]').setValue(true)
+      await button(wrapper, 'save').trigger('click')
+      await wrapper.get('[data-testid="sync-platform-scope"]').setValue('openai')
+      finishSave(); await flushPromises()
+      expect(wrapper.get('[data-testid="sync-platform-scope"]').element).toHaveProperty('value', 'openai')
+      expect(button(wrapper, 'save').attributes('disabled')).toBeUndefined()
+      expect(wrapper.text()).not.toContain('admin.pricingSync.lifecycle.configConflict')
+    } finally { wrapper.unmount() }
+  })
+
+  it('reconciles a committed save after its response was lost', async () => {
+    mocks.saveConfig.mockImplementation(async value => {
+      mocks.getConfig.mockResolvedValue({ ...value, revision: value.revision + 1 })
+      throw new Error('Response lost')
+    })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      await wrapper.get('[data-testid="sync-enabled"]').setValue(true)
+      await button(wrapper, 'save').trigger('click'); await flushPromises()
+      expect(wrapper.get('[data-testid="sync-enabled"]').element).toHaveProperty('checked', true)
+      expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+      expect(wrapper.text()).toContain('admin.pricingSync.lifecycle.saveConfirmed')
+      expect(wrapper.text()).not.toContain('Response lost')
+      expect(wrapper.text()).not.toContain('admin.pricingSync.lifecycle.configConflict')
+    } finally { wrapper.unmount() }
+  })
+
+  it('protects a draft from a concurrent settings update and allows reloading it', async () => {
+    const wrapper = mountView(); await flushPromises()
+    try {
+      await wrapper.get('[data-testid="sync-enabled"]').setValue(true)
+      mocks.getConfig.mockResolvedValue({ ...config(), revision: 3, platforms: ['anthropic'] })
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(wrapper.text()).toContain('admin.pricingSync.lifecycle.configConflict')
+      expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[data-testid="sync-enabled"]').element).toHaveProperty('checked', true)
+      await button(wrapper, 'lifecycle.reloadSettings').trigger('click')
+      expect(wrapper.get('[data-testid="sync-enabled"]').element).toHaveProperty('checked', false)
+      expect(wrapper.get('[data-testid="sync-platform-scope"]').element).toHaveProperty('value', 'anthropic')
+      expect(wrapper.text()).not.toContain('admin.pricingSync.lifecycle.configConflict')
+    } finally { wrapper.unmount() }
+  })
+
+  it('recovers stopping state after reopening and disables actions on refresh failure', async () => {
+    const stopping = { ...run('running'), stop_requested_at: new Date().toISOString(), stop_reason: 'manual_stop' }
+    mocks.listRuns.mockResolvedValue([stopping]); mocks.getRun.mockResolvedValue(stopping)
+    const wrapper = mountView(); await flushPromises()
+    try {
+      expect(wrapper.get('[data-testid="stop-progress"]').exists()).toBe(true)
+      expect(button(wrapper, 'stopping').attributes('disabled')).toBeDefined()
+      mocks.getConfig.mockRejectedValueOnce(new Error('Offline'))
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(wrapper.get('[data-testid="sync-live-state"]').text()).toContain('admin.pricingSync.lifecycle.disconnected')
+      expect(wrapper.get('[data-testid="stop-progress"]').exists()).toBe(true)
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(wrapper.find('[data-testid="refresh-error"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('polls execution state even when loading the account directory never finishes', async () => {
+    vi.useFakeTimers()
+    mocks.listAccounts.mockReturnValue(new Promise(() => {}))
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      const calls = mocks.getConfig.mock.calls.length
+      await vi.advanceTimersByTimeAsync(8000); await flushPromises()
+      expect(mocks.getConfig.mock.calls.length).toBeGreaterThan(calls)
+      expect(button(wrapper, 'preview').attributes('disabled')).toBeUndefined()
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(button(wrapper, 'refresh').attributes('disabled')).toBeUndefined()
+    } finally { wrapper.unmount(); vi.useRealTimers() }
   })
 
   it('separates functional tabs and preserves filters and unsaved settings across switches', async () => {

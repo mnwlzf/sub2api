@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -576,12 +578,16 @@ type pricingSyncTickRepo struct {
 	config   PricingSyncConfig
 	triggers []string
 	deferred []time.Time
+	deferErr error
 }
 
 func (r *pricingSyncTickRepo) GetConfig(context.Context) (PricingSyncConfig, error) {
 	return r.config, nil
 }
-func (r *pricingSyncTickRepo) DeferNextRun(_ context.Context, next time.Time) error {
+func (r *pricingSyncTickRepo) DeferNextRun(_ context.Context, _ PricingSyncConfig, next time.Time) error {
+	if r.deferErr != nil {
+		return r.deferErr
+	}
 	r.deferred = append(r.deferred, next)
 	r.config.NextRunAt = &next
 	return nil
@@ -614,7 +620,7 @@ func TestPricingSyncSchedulerIsOffByDefaultAndDetectsNewGroups(t *testing.T) {
 	require.Equal(t, []string{"scheduled"}, r.triggers)
 }
 
-// 重启/部署不应触发补跑：启动宽限期内的到期只顺延一个周期。
+// 重启/部署不应触发补跑：进程启动前过期的排期只顺延一个周期。
 func TestPricingSyncStartupDefersOverdueRun(t *testing.T) {
 	s, _, _ := pricingSyncTestSetup(t)
 	r := &pricingSyncTickRepo{config: DefaultPricingSyncConfig()}
@@ -638,8 +644,8 @@ func TestPricingSyncStartupDefersOverdueRun(t *testing.T) {
 	require.Len(t, r.deferred, 1)
 }
 
-// 停机超过一整个周期属于积压，仍补跑一次，避免长期停摆后再也不执行。
-func TestPricingSyncStartupRunsWhenDowntimeExceedsInterval(t *testing.T) {
+// 即使停机超过一个周期也不补跑，顺延到下一个周期。
+func TestPricingSyncStartupDefersEvenAfterLongDowntime(t *testing.T) {
 	s, _, _ := pricingSyncTestSetup(t)
 	r := &pricingSyncTickRepo{config: DefaultPricingSyncConfig()}
 	r.config.Enabled = true
@@ -652,6 +658,148 @@ func TestPricingSyncStartupRunsWhenDowntimeExceedsInterval(t *testing.T) {
 	s.startedAt = time.Now()
 
 	s.tick()
+	require.Empty(t, r.triggers)
+	require.Len(t, r.deferred, 1)
+}
+
+func TestPricingSyncStartupDoesNotDeferFreshShortInterval(t *testing.T) {
+	s, _, _ := pricingSyncTestSetup(t)
+	r := &pricingSyncTickRepo{config: DefaultPricingSyncConfig()}
+	r.config.Enabled, r.config.AutoCreate, r.config.IntervalMinutes = true, false, 1
+	due := time.Now().Add(-time.Second)
+	r.config.NextRunAt = &due
+	s.repo, s.startedAt = r, time.Now().Add(-90*time.Second)
+	s.tick()
 	require.Equal(t, []string{"scheduled"}, r.triggers)
 	require.Empty(t, r.deferred)
+}
+
+func TestPricingSyncStartupDeferralConflictDoesNotLaunch(t *testing.T) {
+	s, _, _ := pricingSyncTestSetup(t)
+	r := &pricingSyncTickRepo{config: DefaultPricingSyncConfig(), deferErr: ErrPricingSyncConflict}
+	r.config.Enabled, r.config.AutoCreate = true, false
+	due := time.Now().Add(-time.Hour)
+	r.config.NextRunAt = &due
+	s.repo, s.startedAt = r, time.Now()
+	s.tick()
+	require.Empty(t, r.triggers, "a racing config update must not fall through to launching")
+}
+
+type pricingSyncPauseRepo struct {
+	PricingSyncRepository
+	config PricingSyncConfig
+	calls  int
+}
+
+func (r *pricingSyncPauseRepo) GetConfig(context.Context) (PricingSyncConfig, error) {
+	return r.config, nil
+}
+func (r *pricingSyncPauseRepo) SaveConfig(_ context.Context, c PricingSyncConfig) (PricingSyncConfig, error) {
+	r.calls++
+	if r.calls == 1 {
+		r.config.Revision++
+		r.config.IntervalMinutes = 45
+		return c, ErrPricingSyncConflict
+	}
+	r.config = c
+	return c, nil
+}
+func TestPricingSyncPauseRetriesAgainstLatestSettingsWithoutAIValidation(t *testing.T) {
+	r := &pricingSyncPauseRepo{config: DefaultPricingSyncConfig()}
+	r.config.Enabled, r.config.AIEnabled, r.config.AIAPIKeyID = true, true, 999
+	s := &PricingSyncService{repo: r}
+	c, err := s.Pause(context.Background())
+	require.NoError(t, err)
+	require.False(t, c.Enabled)
+	require.Equal(t, 45, c.IntervalMinutes)
+	require.Equal(t, int64(999), c.AIAPIKeyID)
+	require.Equal(t, 2, r.calls)
+}
+
+func TestPricingSyncManualStopDeferralAlsoBlocksNewGroupTriggers(t *testing.T) {
+	s, _, _ := pricingSyncTestSetup(t)
+	r := &pricingSyncTickRepo{config: DefaultPricingSyncConfig()}
+	r.config.Enabled = true
+	r.config.ScheduleNote = "manual_stop_deferred"
+	next := time.Now().Add(time.Hour)
+	r.config.NextRunAt = &next
+	s.repo, s.knownGroups = r, map[int64]bool{}
+	s.tick()
+	require.Empty(t, r.triggers)
+	require.True(t, s.knownGroups[1])
+}
+
+type pricingSyncControlRepo struct {
+	*pricingSyncTestRepo
+	requested atomic.Bool
+	fail      bool
+}
+
+func (r *pricingSyncControlRepo) ShouldStop(context.Context, int64, int64, bool) (bool, error) {
+	if r.requested.Load() && r.fail {
+		return false, errors.New("database unavailable")
+	}
+	return r.requested.Load(), nil
+}
+
+type pricingSyncWaitingFetcher struct{ started chan struct{} }
+
+func (f *pricingSyncWaitingFetcher) FetchUpstreamSupportedModels(ctx context.Context, _ *Account) ([]string, error) {
+	close(f.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+type pricingSyncWaitingCatalog struct{ started chan struct{} }
+
+func (c *pricingSyncWaitingCatalog) FetchHashText(ctx context.Context, _ string) (string, error) {
+	close(c.started)
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+func (c *pricingSyncWaitingCatalog) FetchPricingJSON(ctx context.Context, _ string) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestPricingSyncCancellationInterruptsWaitingRequests(t *testing.T) {
+	for _, catalog := range []bool{false, true} {
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("catalog_%t_control_failure_%t", catalog, fail), func(t *testing.T) {
+				s, repo, _ := pricingSyncTestSetup(t)
+				control := &pricingSyncControlRepo{pricingSyncTestRepo: repo, fail: fail}
+				s.repo = control
+				started, done := make(chan struct{}), make(chan struct{})
+				if catalog {
+					s.pricing.cfg.Pricing.RemoteURL = "https://prices.example.test/catalog"
+					s.pricing.cfg.Pricing.HashURL = "https://prices.example.test/hash"
+					s.pricing.remoteClient = &pricingSyncWaitingCatalog{started: started}
+				} else {
+					s.fetcher = &pricingSyncWaitingFetcher{started: started}
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				s.ctx = ctx
+				go func() { defer close(done); runPricingSyncTest(s, false, DefaultPricingSyncConfig()) }()
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("request did not start")
+				}
+				control.requested.Store(true)
+				select {
+				case <-done:
+				case <-time.After(8 * time.Second):
+					t.Fatal("stop did not interrupt pending request")
+				}
+				require.Zero(t, repo.applies)
+				if fail {
+					require.Equal(t, "failed", repo.last.Status)
+					require.Contains(t, fmt.Sprint(repo.last.Details), "无法确认任务控制状态")
+				} else {
+					require.Equal(t, "cancelled", repo.last.Status)
+				}
+			})
+		}
+	}
 }
