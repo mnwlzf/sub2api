@@ -1,36 +1,31 @@
 <template>
-  <AppLayout>
-    <div class="sync-workspace mx-auto max-w-[1600px] space-y-5">
-      <section class="sync-card sync-hero">
-        <div class="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p v-show="activeSection === 'execution'" class="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-blue-600 dark:text-blue-300">{{ t('admin.pricingSync.overview') }}</p>
-            <div class="flex flex-wrap items-center gap-3">
-              <h1 class="text-2xl font-bold tracking-tight sm:text-3xl">{{ t('admin.pricingSync.title') }}</h1>
-              <span class="sync-badge" :class="savedConfig.enabled ? 'sync-good' : 'sync-muted'">{{ t(`admin.pricingSync.${savedConfig.enabled ? 'enabled' : 'disabled'}`) }}</span>
-            </div>
-            <p v-show="activeSection === 'execution'" class="mt-2 max-w-3xl text-sm leading-6 text-gray-500">{{ t('admin.pricingSync.intro') }}</p>
+  <AppLayout workspace>
+    <div class="sync-workspace">
+      <header class="sync-card sync-hero" data-testid="sync-workspace-header">
+        <div class="sync-toolbar">
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <h1 class="text-base font-bold tracking-tight sm:text-lg">{{ t('admin.pricingSync.title') }}</h1>
+            <span class="sync-badge" :class="savedConfig.enabled ? 'sync-good' : 'sync-muted'" :title="!savedConfig.enabled ? t('admin.pricingSync.redesign.actionBlockedDisabled') : undefined">{{ t(`admin.pricingSync.${savedConfig.enabled ? 'enabled' : 'disabled'}`) }}</span>
           </div>
-          <div class="flex flex-wrap items-center gap-2 rounded-2xl border border-gray-100 bg-white/80 p-2 dark:border-gray-700 dark:bg-gray-900/80">
+          <div class="sync-toolbar-actions">
             <button class="sync-action sync-action-preview" :disabled="busy || isRunning || dirty" :aria-busy="pendingAction === 'preview'" @click="openRun(true)"><Icon :name="pendingAction === 'preview' ? 'refresh' : 'eye'" size="sm" aria-hidden="true" :class="{ 'animate-spin': pendingAction === 'preview' }" />{{ t(`admin.pricingSync.${pendingAction === 'preview' ? 'previewing' : 'preview'}`) }}</button>
             <button v-if="isRunning" class="sync-action sync-action-stop" :disabled="busy" :aria-busy="pendingAction === 'stop'" @click="stopRun"><span v-if="pendingAction !== 'stop'" class="h-3 w-3 rounded-sm bg-current" aria-hidden="true"></span><Icon v-else name="refresh" size="sm" class="animate-spin" aria-hidden="true" />{{ t(`admin.pricingSync.${pendingAction === 'stop' ? 'stopping' : 'stop'}`) }}</button>
             <button v-else class="sync-action sync-action-primary" :disabled="busy || !savedConfig.enabled || dirty" :aria-busy="pendingAction === 'run'" @click="openRun(false)"><Icon :name="pendingAction === 'run' ? 'refresh' : 'play'" size="sm" aria-hidden="true" :class="{ 'animate-spin': pendingAction === 'run' }" />{{ t(`admin.pricingSync.${pendingAction === 'run' ? 'starting' : 'runNow'}`) }}</button>
             <button class="sync-action sync-action-neutral" :disabled="busy || refreshing" :aria-busy="refreshing" @click="refreshManually"><Icon name="refresh" size="sm" aria-hidden="true" :class="{ 'animate-spin': refreshing }" />{{ t(`admin.pricingSync.${refreshing ? 'refreshing' : 'refresh'}`) }}</button>
           </div>
         </div>
-        <p v-if="dirty || !savedConfig.enabled" class="mt-3 text-xs text-gray-500" role="status">{{ t(dirty ? 'admin.pricingSync.redesign.actionBlockedDirty' : 'admin.pricingSync.redesign.actionBlockedDisabled') }}</p>
-        <div class="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-gray-100 pt-3 text-xs text-gray-500 dark:border-gray-800"><span>{{ t('admin.pricingSync.scope') }} · <strong class="font-medium text-gray-700 dark:text-gray-200">{{ savedConfig.group_ids.length ? t('admin.pricingSync.redesign.selectedCount', { count: savedConfig.group_ids.length }) : t('admin.pricingSync.allGroups') }}</strong></span><span>{{ t('admin.pricingSync.platformScope') }} · <strong class="font-medium text-gray-700 dark:text-gray-200">{{ savedConfig.platforms.length ? savedConfig.platforms.map(platformLabel).join(' / ') : t('admin.pricingSync.allPlatforms') }}</strong></span><span>{{ t('admin.pricingSync.nextRun') }} · {{ savedConfig.enabled ? formatTime(savedConfig.next_run_at) : t('admin.pricingSync.notScheduled') }}</span><button class="ml-auto font-semibold text-blue-600 hover:underline dark:text-blue-300" @click="activeSection = 'settings'">{{ t('admin.pricingSync.settings') }} →</button></div>
-        <p v-if="error" role="alert" class="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{{ error }}</p>
-        <div v-if="dirty" class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200" role="status"><p>{{ t('admin.pricingSync.unsaved') }}</p><button class="font-semibold underline underline-offset-4" :disabled="busy" @click="hydrate(savedConfig)">{{ t('admin.pricingSync.discard') }}</button></div>
-      </section>
+        <div class="sync-summary"><div class="sync-summary-values"><span>{{ t('admin.pricingSync.scope') }} · <strong>{{ savedConfig.group_ids.length ? t('admin.pricingSync.redesign.selectedCount', { count: savedConfig.group_ids.length }) : t('admin.pricingSync.allGroups') }}</strong></span><span>{{ t('admin.pricingSync.platformScope') }} · <strong>{{ savedConfig.platforms.length ? savedConfig.platforms.map(platformLabel).join(' / ') : t('admin.pricingSync.allPlatforms') }}</strong></span><span>{{ t('admin.pricingSync.nextRun') }} · {{ savedConfig.enabled ? formatTime(savedConfig.next_run_at) : t('admin.pricingSync.notScheduled') }}</span></div><button class="shrink-0 font-semibold text-blue-600 hover:underline dark:text-blue-300" @click="activeSection = 'settings'">{{ t('admin.pricingSync.settings') }} →</button></div>
+        <div v-if="dirty" class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200" role="status"><p>{{ t('admin.pricingSync.redesign.actionBlockedDirty') }}</p><div class="flex gap-3"><button class="font-semibold underline underline-offset-4" @click="activeSection = 'settings'">{{ t('admin.pricingSync.settings') }}</button><button class="font-semibold underline underline-offset-4" :disabled="busy" @click="hydrate(savedConfig)">{{ t('admin.pricingSync.discard') }}</button></div></div>
+      </header>
 
       <div class="sync-body">
       <nav class="sync-navigation" role="tablist" :aria-label="t('admin.pricingSync.sectionNavigation')">
         <p class="hidden px-3 pb-2 pt-1 text-[10px] font-semibold uppercase tracking-widest text-gray-400 xl:block">{{ t('admin.pricingSync.redesign.workspace') }}</p>
         <button v-for="section in sections" :id="`sync-tab-${section}`" :key="section" type="button" role="tab" :aria-selected="activeSection === section" :aria-controls="`sync-${section}`" :tabindex="activeSection === section ? 0 : -1" :data-testid="`section-${section}`" class="sync-nav-item" :class="activeSection === section ? 'sync-nav-active' : ''" @click="activeSection = section" @keydown="navigateSection($event, section)"><span class="flex items-center gap-2"><Icon :name="sectionIcons[section]" size="sm" aria-hidden="true" /><span>{{ t(`admin.pricingSync.workspace.${section}`) }}</span></span><span v-if="section === 'settings' && dirty" class="inline-block h-1.5 w-1.5 rounded-full bg-amber-400" /><span v-else-if="section === 'execution' && isRunning" class="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" /></button>
-        <div class="mt-5 hidden rounded-xl bg-gray-50 p-3 text-xs leading-5 text-gray-500 dark:bg-gray-800/70 xl:block"><p class="mb-1 font-semibold text-gray-700 dark:text-gray-200">{{ t('admin.pricingSync.redesign.tipTitle') }}</p>{{ t('admin.pricingSync.redesign.tip') }}</div>
       </nav>
-      <div class="min-w-0 space-y-4">
+      <div ref="contentPane" class="sync-content space-y-4" tabindex="0" role="region" :aria-label="t(`admin.pricingSync.workspace.${activeSection}`)" data-testid="sync-content">
+      <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{{ error }}</p>
+      <p v-if="!savedConfig.enabled" class="rounded-lg bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-800 dark:bg-blue-950/30 dark:text-blue-200" role="status">{{ t('admin.pricingSync.redesign.actionBlockedDisabled') }}</p>
       <div v-if="selectedRun && !['execution', 'settings', 'history', 'aliases', 'reviews'].includes(activeSection)" class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-gray-100 px-4 py-3 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-300"><span>{{ t('admin.pricingSync.audit.context') }} #{{ selectedRun.id }} · {{ formatTime(selectedRun.started_at) }} · {{ statusText(selectedRun.status) }}{{ selectedRun.preview ? ` · ${t('admin.pricingSync.previewLabel')}` : '' }}</span><button class="font-semibold text-blue-600 hover:underline dark:text-blue-300" @click="activeSection = 'execution'">{{ t('admin.pricingSync.workspace.execution') }} →</button></div>
       <section v-if="selectedRun && activeSection === 'execution'" class="rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-900"><div class="mb-3 flex flex-wrap items-center justify-between gap-2"><h3 class="text-xs font-semibold">{{ t('admin.pricingSync.runScope.recorded') }}</h3><span v-if="selectedRun.scope" class="text-[11px] text-gray-500">{{ t(selectedRun.scope_overridden ? 'admin.pricingSync.runScope.custom' : 'admin.pricingSync.runScope.saved') }}</span></div><PricingSyncScopeSummary :scope="selectedRun.scope" :groups="directoryGroups" /></section>
       <section id="sync-settings" v-show="activeSection === 'settings'" role="tabpanel" aria-labelledby="sync-tab-settings" class="sync-card sync-settings scroll-mt-36">
@@ -72,6 +67,7 @@
       </section>
 
       <section id="sync-execution" v-show="activeSection === 'execution'" role="tabpanel" aria-labelledby="sync-tab-execution" class="sync-card scroll-mt-36">
+        <details class="mb-4 border-b border-gray-100 pb-3 text-xs text-gray-500 dark:border-gray-800"><summary class="cursor-pointer font-medium">{{ t('admin.pricingSync.redesign.tipTitle') }}</summary><p class="mt-2 leading-6">{{ t('admin.pricingSync.intro') }}</p><p class="mt-1 leading-6">{{ t('admin.pricingSync.redesign.tip') }}</p></details>
         <button v-if="isRunning && selectedRun?.id !== runningRun?.id" class="mb-4 w-full rounded-xl bg-blue-50 p-3 text-left text-sm text-blue-800 dark:bg-blue-950/30 dark:text-blue-200" @click="selectRun(runningRun!.id)">{{ t('admin.pricingSync.showLive') }}</button>
         <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-lg font-bold">{{ t('admin.pricingSync.execution') }}</h2><p class="mt-1 text-sm text-gray-500">{{ t('admin.pricingSync.workflowHint') }}</p></div><span v-if="selectedRun" class="sync-badge" :class="badgeClass(selectedRun.status)">{{ selectedRun.preview ? t('admin.pricingSync.previewLabel') + ' · ' : '' }}{{ statusText(selectedRun.status) }}</span></div>
         <div v-if="!selectedRun" class="py-12 text-center text-gray-500"><p>{{ t('admin.pricingSync.empty') }}</p><p class="mt-2 text-sm">{{ t('admin.pricingSync.emptyHint') }}</p></div>
@@ -150,6 +146,8 @@ const appStore = useAppStore()
 const sections = ['execution', 'accounts', 'matching', 'aliases', 'reviews', 'changes', 'settings', 'history'] as const
 const sectionIcons = { execution: 'play', accounts: 'users', matching: 'search', aliases: 'link', reviews: 'check', changes: 'refresh', settings: 'cog', history: 'clock' } as const
 const activeSection = ref<(typeof sections)[number]>('execution')
+const contentPane = ref<HTMLElement | null>(null)
+watch(activeSection, () => { if (contentPane.value) contentPane.value.scrollTop = 0 }, { flush: 'post' })
 const settingSections = ['general', 'ai', 'calculation', 'protection'] as const
 const settingSection = ref<(typeof settingSections)[number]>('general')
 function moveTab(event: KeyboardEvent, values: readonly string[], current: string, select: (value: string) => void, prefix: string) {
@@ -202,6 +200,7 @@ const runScope = ref<PricingSyncScope>()
 const runError = ref('')
 const refreshing = ref(false)
 const error = ref('')
+watch(error, value => { if (value && contentPane.value) contentPane.value.scrollTop = 0 }, { flush: 'post' })
 const search = ref('')
 const detailSearch = ref('')
 const historyRunID = ref<number | undefined>()
@@ -347,20 +346,28 @@ onUnmounted(() => { disposed = true; directoryController?.abort(); if (directory
 </script>
 
 <style scoped>
-.sync-body { @apply grid items-start gap-5 xl:grid-cols-[184px_minmax(0,1fr)]; }
-.sync-navigation { @apply grid grid-cols-3 gap-1 rounded-2xl border border-gray-200 bg-white/95 p-2 shadow-sm backdrop-blur dark:border-gray-700 dark:bg-gray-900/95 sm:grid-cols-6 xl:sticky xl:top-20 xl:z-20 xl:grid-cols-1; }
-.sync-nav-item { @apply flex min-h-11 items-center justify-center gap-2 rounded-xl px-2 py-2.5 text-xs font-medium text-gray-500 transition hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-gray-800 xl:justify-between xl:px-3; }
-.sync-nav-item > span:first-child { @apply flex-col sm:flex-row; }
+.sync-workspace { @apply grid h-full min-h-0 w-full gap-3; grid-template-rows: auto minmax(0, 1fr); }
+.sync-toolbar { @apply flex flex-wrap items-center justify-between gap-x-4 gap-y-2; }
+.sync-toolbar-actions { @apply flex flex-wrap items-center gap-2; }
+.sync-toolbar-actions .sync-action { @apply min-h-9 rounded-lg px-3 py-2 text-xs; }
+.sync-summary { @apply mt-2 flex min-w-0 items-center justify-between gap-3 border-t border-gray-100 pt-2 text-xs text-gray-500 dark:border-gray-800; }
+.sync-summary-values { @apply flex min-w-0 items-center gap-4 overflow-x-auto whitespace-nowrap; scrollbar-width: thin; }
+.sync-summary-values strong { @apply font-medium text-gray-700 dark:text-gray-200; }
+.sync-body { @apply grid min-h-0 min-w-0 gap-3 lg:grid-cols-[156px_minmax(0,1fr)]; grid-template-rows: auto minmax(0, 1fr); }
+.sync-navigation { @apply flex min-h-0 min-w-0 gap-1 overflow-x-auto rounded-xl border border-gray-200 bg-white p-1.5 shadow-sm dark:border-gray-700 dark:bg-gray-900 lg:flex-col lg:overflow-y-auto; scrollbar-width: thin; }
+.sync-nav-item { @apply flex min-h-9 shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium text-gray-500 transition hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 dark:text-gray-400 dark:hover:bg-gray-800; }
+.sync-content { @apply min-h-0 min-w-0 overflow-y-auto overscroll-contain rounded-xl; scrollbar-gutter: stable; scroll-padding-top: 0.75rem; }
+.sync-content:focus-visible { @apply outline-none ring-2 ring-inset ring-blue-500; }
+@media (min-width: 1024px) { .sync-body { grid-template-rows: minmax(0, 1fr); } }
 .sync-nav-active { @apply bg-blue-50 font-semibold text-blue-700 hover:bg-blue-50 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/40; }
-.sync-card { @apply rounded-2xl border border-gray-200 bg-white p-5 text-gray-900 shadow-sm dark:border-gray-800 dark:bg-gray-900 dark:text-gray-100 sm:p-6; }
+.sync-card { @apply rounded-xl border border-gray-200 bg-white p-4 text-gray-900 shadow-sm dark:border-gray-800 dark:bg-gray-900 dark:text-gray-100 lg:p-5; }
 .sync-action { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-semibold shadow-sm transition-colors; }
 .sync-action-primary { @apply border-blue-600 bg-blue-600 text-white hover:border-blue-700 hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-500 dark:hover:bg-blue-600; }
 .sync-action-preview { @apply border-blue-200 bg-blue-50 text-blue-700 hover:border-blue-300 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200 dark:hover:bg-blue-900/60; }
 .sync-action-stop { @apply border-red-200 bg-red-50 text-red-700 hover:border-red-300 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300 dark:hover:bg-red-900/50; }
 .sync-action-neutral { @apply border-gray-200 bg-white text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800; }
-.sync-hero { @apply relative overflow-hidden border-blue-100 bg-gradient-to-br from-blue-50/70 via-white to-white dark:border-gray-800 dark:from-blue-950/25 dark:via-gray-900 dark:to-gray-900; }
-.sync-hero::before { content: ''; @apply absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-blue-500 via-indigo-400 to-cyan-400; }
-.sync-settings > div:first-child { @apply sticky top-16 z-10 border-b border-gray-100 bg-white/95 pb-4 pt-2 backdrop-blur dark:border-gray-800 dark:bg-gray-900/95; }
+.sync-hero { @apply relative border-blue-100 bg-white !px-4 !py-3 dark:border-gray-800 dark:bg-gray-900; }
+.sync-settings > div:first-child { @apply sticky top-0 z-10 border-b border-gray-100 bg-white/95 pb-3 pt-1 backdrop-blur dark:border-gray-800 dark:bg-gray-900/95; }
 #setting-panel-general > div:first-child > label, #setting-panel-general > div:first-child > div { @apply rounded-xl border border-gray-100 bg-gray-50/70 p-4 dark:border-gray-800 dark:bg-gray-800/40; }
 .sync-card button { @apply transition duration-150 disabled:cursor-not-allowed disabled:opacity-50; }
 .sync-card button:focus-visible, .sync-card summary:focus-visible { @apply outline-none ring-2 ring-blue-500 ring-offset-2 dark:ring-offset-gray-900; }

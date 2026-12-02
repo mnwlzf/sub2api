@@ -343,6 +343,29 @@ describe('PricingSyncView', () => {
     }
   })
 
+  it('keeps controls outside the scroll pane, resets scroll on tab changes, and preserves it on refresh', async () => {
+    mocks.listRuns.mockResolvedValue([run()])
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const pane = wrapper.get('[data-testid="sync-content"]').element as HTMLElement
+      expect(pane.contains(wrapper.get('[data-testid="sync-workspace-header"]').element)).toBe(false)
+      expect(pane.contains(wrapper.get('[data-testid="section-matching"]').element)).toBe(false)
+      pane.scrollTop = 360
+      await wrapper.get('[data-testid="section-matching"]').trigger('click')
+      expect(pane.scrollTop).toBe(0)
+      pane.scrollTop = 240
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(pane.scrollTop).toBe(240)
+      expect(wrapper.get('#sync-matching').isVisible()).toBe(true)
+      mocks.getConfig.mockRejectedValueOnce(new Error('Refresh failed'))
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(pane.scrollTop).toBe(0)
+      expect(wrapper.get('[role="alert"]').text()).toBe('Refresh failed')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('separates functional tabs and preserves filters and unsaved settings across switches', async () => {
     mocks.listRuns.mockResolvedValue([run()])
     const wrapper = mountView(); await flushPromises()
