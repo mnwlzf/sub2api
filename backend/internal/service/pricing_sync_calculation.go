@@ -133,8 +133,8 @@ func (s *PricingSyncService) resolveFXRate(ctx context.Context, preview bool) (P
 	return PricingSyncFXRate{Rate: pricingSyncFXFloor, Source: "保护下限", FetchedAt: time.Now(), Message: "未配置汇率服务，采用保护下限 6.6667"}, nil
 }
 
-// 目录声明的低谷时段是 UTC 口径，分时规则按同一口径落地，避免手工换算错误。
-const pricingSyncPeakTimezone = "UTC"
+// 目录声明的时钟是 UTC，生成的价卡统一转换为北京时间，并按北京时间判断工作日。
+const pricingSyncPeakTimezone = "Asia/Shanghai"
 
 func calculatePricingSyncPrice(price ChannelModelPricing, manufacturer string, rate *PricingSyncFXRate, audit *PricingSyncMatchAudit, card *LiteLLMModelPricing) ChannelModelPricing {
 	original := price.Clone()
@@ -191,7 +191,7 @@ func calculatePricingSyncPrice(price ChannelModelPricing, manufacturer string, r
 	}
 	if len(peakPeriods) > 0 {
 		price.TimePricing = &ChannelTimePricing{Timezone: pricingSyncPeakTimezone, WeekdaysOnly: true, Periods: peakPeriods}
-		calc.PeakRule = fmt.Sprintf("%s 工作日 %s 按 %s 倍；倍率与时段取自价格目录 off_peak_pricing",
+		calc.PeakRule = fmt.Sprintf("%s（北京时间 UTC+8）工作日 %s 按 %s 倍；倍率与时段取自价格目录 off_peak_pricing，已由 UTC 换算为北京时间",
 			pricingSyncPeakTimezone, pricingSyncPeakWindowText(peakPeriods), strconv.FormatFloat(peakRatio, 'f', -1, 64))
 		calc.OffPeak = map[string]float64{"input": valuePerMillion(price.InputPrice), "output": valuePerMillion(price.OutputPrice), "cache_write": valuePerMillion(price.CacheWritePrice), "cache_read": valuePerMillion(price.CacheReadPrice)}
 		calc.Peak = map[string]float64{"input": calc.OffPeak["input"] * peakRatio, "output": calc.OffPeak["output"] * peakRatio, "cache_write": calc.OffPeak["cache_write"] * peakRatio, "cache_read": calc.OffPeak["cache_read"] * peakRatio}
@@ -304,7 +304,9 @@ func pricingSyncPeakPeriods(windows []OffPeakWindow, ratio float64) []ChannelTim
 				continue
 			}
 			for minute := start; minute < end && minute < dayMinutes; minute++ {
-				offPeak[minute] = true
+				// Rotate the full-day mask before extracting periods. This also
+				// splits windows crossing local midnight into valid day segments.
+				offPeak[(minute+8*60)%dayMinutes] = true
 			}
 		}
 	}

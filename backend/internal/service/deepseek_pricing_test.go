@@ -111,14 +111,15 @@ func TestPricingSyncCalculationAppliesFXAndSharedDeepSeekSchedule(t *testing.T) 
 	require.InDelta(t, 1.5e-7*7.2, *calculated.InputPrice, 1e-15)
 	require.InDelta(t, 6e-7*7.2, *calculated.OutputPrice, 1e-15)
 	require.InDelta(t, 3e-9*7.2, *calculated.CacheReadPrice, 1e-15)
-	require.Equal(t, "UTC", calculated.TimePricing.Timezone)
+	require.Equal(t, "Asia/Shanghai", calculated.TimePricing.Timezone)
 	require.True(t, calculated.TimePricing.WeekdaysOnly)
-	// 低谷窗口的补集即官方高峰 01:00-04:00 与 06:00-10:00 UTC。
+	// 目录 UTC 时段必须转换为北京时间，并以北京时间判断工作日。
 	require.Len(t, calculated.TimePricing.Periods, 2)
-	require.Equal(t, "01:00:00", calculated.TimePricing.Periods[0].StartTime)
-	require.Equal(t, "04:00:00", calculated.TimePricing.Periods[0].EndTime)
-	require.Equal(t, "06:00:00", calculated.TimePricing.Periods[1].StartTime)
-	require.Equal(t, "10:00:00", calculated.TimePricing.Periods[1].EndTime)
+	require.Equal(t, "09:00:00", calculated.TimePricing.Periods[0].StartTime)
+	require.Equal(t, "12:00:00", calculated.TimePricing.Periods[0].EndTime)
+	require.Equal(t, "14:00:00", calculated.TimePricing.Periods[1].StartTime)
+	require.Equal(t, "18:00:00", calculated.TimePricing.Periods[1].EndTime)
+	require.Contains(t, audit.Calculation.PeakRule, "北京时间 UTC+8")
 	require.Equal(t, 2.0, calculated.TimePricing.MultiplierAt(time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)))
 	require.Equal(t, 1.0, calculated.TimePricing.MultiplierAt(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)))
 	require.Equal(t, 1.0, calculated.TimePricing.MultiplierAt(time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)))
@@ -160,7 +161,7 @@ func TestPricingSyncGeneratedDeepSeekCardBillsPeakExactlyOnce(t *testing.T) {
 }
 
 func TestPricingSyncPeakWindowsFollowCatalogDeclaration(t *testing.T) {
-	// 换一组低谷窗口，峰时必须随之变成 02:00-08:00，证明时段不是硬编码。
+	// 换一组低谷窗口，峰时必须变成北京时间 10:00-16:00，证明时段不是硬编码。
 	catalog := &LiteLLMModelPricing{
 		InputCostPerToken: 1e-6, OutputCostPerToken: 4e-6, LiteLLMProvider: "deepseek", Mode: "chat",
 		OffPeakPricing: &OffPeakPricing{
@@ -175,9 +176,26 @@ func TestPricingSyncPeakWindowsFollowCatalogDeclaration(t *testing.T) {
 	require.InDelta(t, 4e-7*7.2, *got.InputPrice, 1e-15)
 	require.NotNil(t, got.TimePricing)
 	require.Len(t, got.TimePricing.Periods, 1)
-	require.Equal(t, "02:00:00", got.TimePricing.Periods[0].StartTime)
-	require.Equal(t, "08:00:00", got.TimePricing.Periods[0].EndTime)
+	require.Equal(t, "10:00:00", got.TimePricing.Periods[0].StartTime)
+	require.Equal(t, "16:00:00", got.TimePricing.Periods[0].EndTime)
 	require.InDelta(t, 2.5, got.TimePricing.Periods[0].Multiplier, 1e-12)
+}
+
+func TestPricingSyncPeakWindowsUseBeijingWeekdayAndSplitMidnight(t *testing.T) {
+	// UTC 15:00–18:00 crosses midnight after conversion: Beijing 23:00–02:00.
+	periods := pricingSyncPeakPeriods([]OffPeakWindow{{
+		HoursUTC: hourWindowList{"00:00-15:00", "18:00-00:00"}, Weekdays: []int{1, 2, 3, 4, 5},
+	}}, 2)
+	rule := &ChannelTimePricing{Timezone: pricingSyncPeakTimezone, WeekdaysOnly: true, Periods: periods}
+	require.NoError(t, validateChannelTimePricing(rule))
+	require.Len(t, periods, 2)
+	require.Equal(t, "00:00:00", periods[0].StartTime)
+	require.Equal(t, "02:00:00", periods[0].EndTime)
+	require.Equal(t, "23:00:00", periods[1].StartTime)
+	require.Equal(t, "00:00:00", periods[1].EndTime)
+	// Sunday UTC 17:00 is Monday 01:00 in Beijing; Friday UTC 17:00 is Saturday.
+	require.Equal(t, 2.0, rule.MultiplierAt(time.Date(2026, 12, 6, 17, 0, 0, 0, time.UTC)))
+	require.Equal(t, 1.0, rule.MultiplierAt(time.Date(2026, 12, 4, 17, 0, 0, 0, time.UTC)))
 }
 
 func TestPricingSyncKeepsDefaultScheduleWhenCatalogDeclaresNoOffPeak(t *testing.T) {
