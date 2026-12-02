@@ -150,6 +150,8 @@ type PricingSyncApply struct {
 type PricingSyncRepository interface {
 	GetConfig(context.Context) (PricingSyncConfig, error)
 	SaveConfig(context.Context, PricingSyncConfig) (PricingSyncConfig, error)
+	// DeferNextRun 只推进 next_run_at，不动 revision：重启后顺延周期不能影响后台管理页正在编辑的设置。
+	DeferNextRun(context.Context, time.Time) error
 	StartRun(context.Context, string, bool, bool, ...*PricingSyncScope) (*PricingSyncRun, PricingSyncConfig, error)
 	SaveRun(context.Context, *PricingSyncRun) error
 	Heartbeat(context.Context, int64) error
@@ -190,14 +192,25 @@ type PricingSyncService struct {
 	knownGroups    map[int64]bool
 	ai             *PricingSyncAI
 	fetchFX        func(context.Context) (*PricingSyncFXRate, error)
+	// startedAt 是进程内调度器的启动时刻，用于抑制「部署/重启即补跑」。
+	startedAt time.Time
 }
+
+// pricingSyncStartupGrace 是重启补跑抑制窗口：进程刚启动的这段时间内发现任务已到期，
+// 只把 next_run_at 顺延一个周期，不立即执行，避免一次部署就触发业务写价。
+const pricingSyncStartupGrace = 2 * time.Minute
 
 func NewPricingSyncService(repo PricingSyncRepository, groups GroupRepository, accounts AccountRepository, channels ChannelRepository, fetcher *AccountTestService, pricing *PricingService, billing *BillingService, channelService *ChannelService) *PricingSyncService {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &PricingSyncService{repo: repo, groups: groups, accounts: accounts, channels: channels, fetcher: fetcher, pricing: pricing, billing: billing, channelService: channelService, ctx: ctx, cancel: cancel, fetchFX: fetchPricingSyncFXRate}
+	return &PricingSyncService{repo: repo, groups: groups, accounts: accounts, channels: channels, fetcher: fetcher, pricing: pricing, billing: billing, channelService: channelService, ctx: ctx, cancel: cancel, fetchFX: fetchPricingSyncFXRate, startedAt: time.Now()}
 }
 
 func (s *PricingSyncService) Start() {
+	s.mu.Lock()
+	if s.startedAt.IsZero() {
+		s.startedAt = time.Now()
+	}
+	s.mu.Unlock()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -253,6 +266,9 @@ func (s *PricingSyncService) tick() {
 		}
 	}
 	if c.NextRunAt == nil || !time.Now().Before(*c.NextRunAt) {
+		if s.deferStartupCatchUp(ctx, c) {
+			return
+		}
 		if _, err := s.Launch(ctx, "scheduled", false, true); err == nil && known != nil {
 			s.knownGroups = known
 		}
@@ -272,6 +288,34 @@ func (s *PricingSyncService) tick() {
 func (s *PricingSyncService) Config(ctx context.Context) (PricingSyncConfig, error) {
 	return s.repo.GetConfig(ctx)
 }
+
+// deferStartupCatchUp 判断这次到期是否应当「不补跑」。部署或重启后进程会立刻 tick，
+// 此时若数据库里的 next_run_at 已经过期，会马上补跑一轮，把运营者正在改的价格/设置冲掉。
+// 因此进程启动的宽限期内只把 next_run_at 顺延一个周期；停机超过一整个周期说明积压已久，
+// 仍按补跑处理，避免长期停摆后再也不执行。
+func (s *PricingSyncService) deferStartupCatchUp(ctx context.Context, c PricingSyncConfig) bool {
+	s.mu.Lock()
+	startedAt := s.startedAt
+	s.mu.Unlock()
+	if startedAt.IsZero() || time.Since(startedAt) > pricingSyncStartupGrace {
+		return false
+	}
+	if c.IntervalMinutes <= 0 {
+		return false
+	}
+	interval := time.Duration(c.IntervalMinutes) * time.Minute
+	if c.NextRunAt != nil && time.Since(*c.NextRunAt) > interval {
+		return false
+	}
+	next := time.Now().Add(interval)
+	if err := s.repo.DeferNextRun(ctx, next); err != nil {
+		logger.LegacyPrintf("service.pricing_sync", "[PricingSync] Startup defer skipped: %v", err)
+		return false
+	}
+	logger.LegacyPrintf("service.pricing_sync", "[PricingSync] Startup deferred an overdue run to %s (interval %dm)", next.Format(time.RFC3339), c.IntervalMinutes)
+	return true
+}
+
 func (s *PricingSyncService) History(ctx context.Context) ([]PricingSyncRun, error) {
 	return s.repo.ListRuns(ctx)
 }

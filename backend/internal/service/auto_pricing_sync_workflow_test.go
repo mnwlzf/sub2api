@@ -575,10 +575,16 @@ type pricingSyncTickRepo struct {
 	PricingSyncRepository
 	config   PricingSyncConfig
 	triggers []string
+	deferred []time.Time
 }
 
 func (r *pricingSyncTickRepo) GetConfig(context.Context) (PricingSyncConfig, error) {
 	return r.config, nil
+}
+func (r *pricingSyncTickRepo) DeferNextRun(_ context.Context, next time.Time) error {
+	r.deferred = append(r.deferred, next)
+	r.config.NextRunAt = &next
+	return nil
 }
 func (r *pricingSyncTickRepo) StartRun(_ context.Context, trigger string, _, _ bool, _ ...*PricingSyncScope) (*PricingSyncRun, PricingSyncConfig, error) {
 	r.triggers = append(r.triggers, trigger)
@@ -600,8 +606,52 @@ func TestPricingSyncSchedulerIsOffByDefaultAndDetectsNewGroups(t *testing.T) {
 	s.knownGroups[1] = true
 	s.tick()
 	require.Empty(t, r.triggers)
+	// 稳定运行（已过启动宽限期）时到期即执行。
+	s.startedAt = time.Now().Add(-time.Hour)
 	due := time.Now().Add(-time.Minute)
 	r.config.NextRunAt = &due
 	s.tick()
 	require.Equal(t, []string{"scheduled"}, r.triggers)
+}
+
+// 重启/部署不应触发补跑：启动宽限期内的到期只顺延一个周期。
+func TestPricingSyncStartupDefersOverdueRun(t *testing.T) {
+	s, _, _ := pricingSyncTestSetup(t)
+	r := &pricingSyncTickRepo{config: DefaultPricingSyncConfig()}
+	r.config.Enabled = true
+	r.config.AutoCreate = false
+	r.config.IntervalMinutes = 30
+	due := time.Now().Add(-5 * time.Minute)
+	r.config.NextRunAt = &due
+	s.repo = r
+	s.knownGroups = map[int64]bool{}
+	s.startedAt = time.Now()
+
+	s.tick()
+	require.Empty(t, r.triggers, "启动后首次 tick 不得补跑")
+	require.Len(t, r.deferred, 1)
+	require.WithinDuration(t, time.Now().Add(30*time.Minute), r.deferred[0], 5*time.Second)
+
+	// 顺延后再次 tick 不会重复顺延或立即执行。
+	s.tick()
+	require.Empty(t, r.triggers)
+	require.Len(t, r.deferred, 1)
+}
+
+// 停机超过一整个周期属于积压，仍补跑一次，避免长期停摆后再也不执行。
+func TestPricingSyncStartupRunsWhenDowntimeExceedsInterval(t *testing.T) {
+	s, _, _ := pricingSyncTestSetup(t)
+	r := &pricingSyncTickRepo{config: DefaultPricingSyncConfig()}
+	r.config.Enabled = true
+	r.config.AutoCreate = false
+	r.config.IntervalMinutes = 30
+	due := time.Now().Add(-3 * time.Hour)
+	r.config.NextRunAt = &due
+	s.repo = r
+	s.knownGroups = map[int64]bool{}
+	s.startedAt = time.Now()
+
+	s.tick()
+	require.Equal(t, []string{"scheduled"}, r.triggers)
+	require.Empty(t, r.deferred)
 }

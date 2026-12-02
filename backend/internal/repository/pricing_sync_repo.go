@@ -211,6 +211,13 @@ func (r *pricingSyncRepository) SaveConfig(ctx context.Context, c service.Pricin
 	return c, tx.Commit()
 }
 
+// DeferNextRun 只推进下次执行时间，不修改 config/revision：重启顺延不应让后台管理页
+// 里正在编辑的设置变成过期快照（那样保存会直接 409）。
+func (r *pricingSyncRepository) DeferNextRun(ctx context.Context, next time.Time) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE model_pricing_sync_config SET next_run_at=$1,updated_at=NOW() WHERE id=1`, next)
+	return err
+}
+
 func (r *pricingSyncRepository) StartRun(ctx context.Context, trigger string, preview, scheduled bool, scopes ...*service.PricingSyncScope) (*service.PricingSyncRun, service.PricingSyncConfig, error) {
 	c := service.DefaultPricingSyncConfig()
 	tx, err := r.db.BeginTx(ctx, nil)
