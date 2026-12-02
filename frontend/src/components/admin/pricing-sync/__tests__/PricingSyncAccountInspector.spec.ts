@@ -28,4 +28,15 @@ describe('PricingSyncAccountInspector', () => {
     expect(wrapper.text()).toContain('skippedNoModels')
     wrapper.unmount()
   })
+
+  it('shows unchanged prices as successful outcomes with the concrete cleanup reason', () => {
+    const reason = '已匹配参考价，且与现有渠道价一致，无需重新写入；下架模型清理暂缓：账号“Disabled relay”已关闭调度。'
+    const value = { ...account(), models: [{ model: 'deepseek-flash', origin: 'upstream', status: 'unchanged', reason }] }
+    const wrapper = mount(PricingSyncAccountInspector, { props: { rows: [{ key: '1:11', account: value, models: value.models }] } })
+    const row = wrapper.get('[data-testid="diagnostic-model"]')
+    expect(row.get('.ps-pill').classes()).toContain('ps-good')
+    expect(wrapper.get('[data-testid="diagnostic-model-detail"]').text()).toContain(reason)
+    expect(wrapper.text()).toContain('admin.pricingSync.status.unchanged')
+    wrapper.unmount()
+  })
 })

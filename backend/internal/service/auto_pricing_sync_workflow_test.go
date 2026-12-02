@@ -349,6 +349,8 @@ func TestPricingSyncDiagnosticsReflectFailedChannelWrite(t *testing.T) {
 		for _, m := range d.Models {
 			require.Equal(t, "not_written", m.Status)
 			require.Contains(t, m.Reason, "保存失败")
+			require.Contains(t, m.Reason, "批次 #1")
+			require.Contains(t, m.Reason, "存储服务写入失败")
 		}
 	}
 	require.Empty(t, repo.channels.channels)
@@ -457,6 +459,66 @@ func TestPricingSyncRespectsCancellationBeforeDiscovery(t *testing.T) {
 	runPricingSyncTest(s, false, DefaultPricingSyncConfig())
 	require.Equal(t, "cancelled", repo.last.Status)
 	require.Zero(t, repo.applies)
+}
+
+func TestPricingSyncUnwrittenModelReasonExplainsStageAndCause(t *testing.T) {
+	run := &PricingSyncRun{
+		Current: "获取模型：Account A",
+		Steps: []PricingSyncStep{
+			{Key: "discover", Status: "success", Message: "获取模型"},
+			{Key: "match", Status: "running", Message: "匹配系统参考价"},
+		},
+	}
+	require.Equal(t,
+		"任务在“匹配系统参考价”阶段失败：参考价目录读取失败。该模型价格未写入；此前已完成并保存的渠道不受影响。",
+		pricingSyncUnwrittenModelReason(run, "failed", errors.New("参考价目录读取失败")),
+	)
+	require.Equal(t,
+		"任务在“匹配系统参考价”阶段被停止或取消，该模型价格未写入；此前已完成并保存的渠道不受影响。",
+		pricingSyncUnwrittenModelReason(run, "cancelled", context.Canceled),
+	)
+	require.Equal(t,
+		"本次未记录该模型的最终保存结果（批次 #0，最后阶段：获取模型：Account A）；不能确认价格已写入。请重新预览该分组核对现价，若仍出现此提示，请提供批次编号排查。",
+		pricingSyncUnwrittenModelReason(&PricingSyncRun{Current: "获取模型：Account A"}, "completed_with_warnings", nil),
+	)
+}
+
+func TestPricingSyncUnchangedPricesWithSkippedAccountsAreNotWriteFailures(t *testing.T) {
+	for _, preview := range []bool{false, true} {
+		t.Run(map[bool]string{false: "apply", true: "preview"}[preview], func(t *testing.T) {
+			s, repo, fetcher := pricingSyncTestSetup(t)
+			runPricingSyncTest(s, false, DefaultPricingSyncConfig())
+			accounts := s.accounts.(*pricingSyncTestAccounts)
+			accounts.byGroup[1] = append(accounts.byGroup[1], Account{ID: 2, Name: "Disabled relay", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: false})
+			repo.applies = 0
+			runPricingSyncTest(s, preview, DefaultPricingSyncConfig())
+			require.Zero(t, repo.applies)
+			require.NotContains(t, fetcher.calls, int64(2))
+			require.False(t, repo.last.Rebuilds[0].Complete)
+			require.Contains(t, repo.last.Rebuilds[0].Message, "Disabled relay")
+			found := false
+			for _, d := range repo.last.Details {
+				if d.Kind == "account" && d.AccountID == 1 {
+					require.Len(t, d.Models, 1)
+					require.Equal(t, "unchanged", d.Models[0].Status)
+					require.Contains(t, d.Models[0].Reason, "无需重新写入")
+					require.Contains(t, d.Models[0].Reason, "Disabled relay")
+					require.Contains(t, d.Models[0].Reason, "账号已关闭调度")
+					found = true
+				}
+			}
+			require.True(t, found)
+		})
+	}
+}
+
+func TestPricingSyncChannelSaveFailureExplainsConflictsAndTimeouts(t *testing.T) {
+	reason := pricingSyncChannelSaveFailure(42, "Shared channel", ErrPricingSyncConflict)
+	require.Contains(t, reason, "Shared channel")
+	require.Contains(t, reason, "批次 #42")
+	require.Contains(t, reason, "系统拒绝覆盖")
+	require.Contains(t, reason, "原配置保留")
+	require.Contains(t, pricingSyncChannelSaveFailure(42, "Shared channel", context.DeadlineExceeded), "保存操作超时")
 }
 
 func TestPricingSyncMediaReferencesKeepTheirBillingModes(t *testing.T) {

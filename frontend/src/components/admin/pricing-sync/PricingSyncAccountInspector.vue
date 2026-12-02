@@ -71,9 +71,9 @@ const modelStats = computed(() => {
   const models = selected.value?.account.models ?? [], ready = countReady(models), missing = models.filter(m => m.status === 'no_price').length
   return [{ label: 'adopted', value: ready, color: 'text-emerald-600 dark:text-emerald-300', bar: 'bg-emerald-500' }, { label: 'missingPrice', value: missing, color: 'text-amber-600 dark:text-amber-300', bar: 'bg-amber-400' }, { label: 'otherResults', value: models.length - ready - missing, color: 'text-gray-600 dark:text-gray-300', bar: 'bg-slate-400' }]
 })
-function countReady(models?: PricingSyncModelDiagnostic[]) { return models?.filter(m => ['ready', 'preview'].includes(m.status)).length ?? 0 }
+function countReady(models?: PricingSyncModelDiagnostic[]) { return models?.filter(m => ['ready', 'preview', 'unchanged'].includes(m.status)).length ?? 0 }
 function statusText(status: string) { return t(status === 'not_in_run' ? 'admin.pricingSync.filterNoFlow' : `admin.pricingSync.status.${status}`) }
-function tone(status: string) { return ['ready', 'success', 'matched'].includes(status) ? 'ps-good' : ['preview', 'checking', 'running'].includes(status) ? 'ps-info' : status === 'not_in_run' ? 'ps-neutral' : 'ps-warn' }
+function tone(status: string) { return ['ready', 'success', 'matched', 'unchanged'].includes(status) ? 'ps-good' : ['preview', 'checking', 'running'].includes(status) ? 'ps-info' : status === 'not_in_run' ? 'ps-neutral' : 'ps-warn' }
 function selectAccount(key: string) { selectedKey.value = key; mobileDetail.value = true }
 watch(() => selected.value?.key, () => { modelPage.value = 1; modelKey.value = ''; if (detailBody.value) detailBody.value.scrollTop = 0 })
 watch(modelPages, pages => { modelPage.value = Math.min(modelPage.value, pages) })

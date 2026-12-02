@@ -420,6 +420,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		return nil
 	}
 	finish := func(status string, err error) {
+		unwrittenReason := pricingSyncUnwrittenModelReason(run, status, err)
 		for i := range run.Rebuilds {
 			if run.Rebuilds[i].Status == "planned" || run.Rebuilds[i].Status == "checking" {
 				run.Rebuilds[i].Status = "not_written"
@@ -433,7 +434,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					d.Match.Reason = "任务已结束，未取得完整 AI 判断结果；未采用价格"
 				}
 				if d.Status == "checking" || d.Status == "matched" {
-					d.Status, d.Reason = "not_written", "后续步骤未完成，未写入本次模型定价；请查看渠道或任务结果"
+					d.Status, d.Reason = "not_written", unwrittenReason
 				}
 			}
 		}
@@ -996,7 +997,10 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			}
 			if !hasChange {
 				run.Rebuilds[rebuildIndex].Status = "not_written"
-				add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "skipped", Message: "未生成可写入变更且无法完成清理，保留原价格及限制模型设置"})
+				message := "本次没有新增或改价项，无需重复写入；下架模型清理暂缓：" + pricingSyncCoverageReason(rebuild) + "。现有价格及限制模型设置保持不变。"
+				run.Rebuilds[rebuildIndex].Message = message
+				add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "skipped", Message: message})
+				finalizePricingSyncDiagnostics(run, pricingSyncGroupIDs(u.groups), "unchanged", "已匹配参考价，且与现有渠道价一致，无需重新写入；价格匹配已完成。该渠道仅暂缓下架模型清理："+pricingSyncCoverageReason(rebuild)+"。无需为本次价格匹配启用已停用的账号。")
 				run.GroupsDone += len(u.groups)
 				continue
 			}
@@ -1009,9 +1013,11 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		}
 		if err := validateChannelConfig(prices, nil); err != nil {
 			run.Rebuilds[rebuildIndex].Status = "not_written"
-			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: "生成的模型定价未通过系统校验，原配置保留"})
+			message := "渠道“" + name + "”价格校验未通过：" + pricingSyncDisplayError(err) + "；本次价格未写入，原配置保留。请修正提示中的价格或时段配置后重新预览。"
+			run.Rebuilds[rebuildIndex].Message = message
+			add(PricingSyncDetail{Kind: "channel", Name: name, ChannelID: channelID, Status: "warning", Message: message})
 			for _, g := range u.groups {
-				finalizePricingSyncDiagnostics(run, []int64{g.ID}, "not_written", "渠道定价校验未通过，未写入本次变更")
+				finalizePricingSyncDiagnostics(run, []int64{g.ID}, "not_written", message)
 			}
 			run.GroupsDone += len(u.groups)
 			continue
@@ -1063,8 +1069,11 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			id, err = s.repo.Apply(ctx, plan)
 			if err != nil {
 				plan.Rebuild.Status = "not_written"
-				add(PricingSyncDetail{Kind: "channel", Name: plan.Name, ChannelID: plan.ChannelID, Status: "failed", Message: "渠道保存失败或配置发生变化，原配置保留，请重试"})
-				finalizePricingSyncDiagnostics(run, plan.GroupIDs, "not_written", "渠道保存失败或配置已变化，未写入本次模型定价，请重试")
+				message := pricingSyncChannelSaveFailure(run.ID, plan.Name, err)
+				plan.Rebuild.Message = message
+				logger.LegacyPrintf("service.pricing_sync", "[PricingSync] Run %d channel %d save failed: %v", run.ID, plan.ChannelID, err)
+				add(PricingSyncDetail{Kind: "channel", Name: plan.Name, ChannelID: plan.ChannelID, Status: "failed", Message: message})
+				finalizePricingSyncDiagnostics(run, plan.GroupIDs, "not_written", message)
 				run.GroupsDone += len(plan.GroupIDs)
 				continue
 			}
@@ -1134,6 +1143,79 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 		status = "completed_with_warnings"
 	}
 	finish(status, nil)
+}
+
+func pricingSyncUnwrittenModelReason(run *PricingSyncRun, status string, err error) string {
+	phase := strings.TrimSpace(run.Current)
+	for _, step := range run.Steps {
+		if step.Status == "running" && strings.TrimSpace(step.Message) != "" {
+			phase = strings.TrimSpace(step.Message)
+			break
+		}
+	}
+	if phase == "" {
+		phase = "本轮任务"
+	}
+	if errors.Is(err, context.Canceled) || status == "cancelled" {
+		return fmt.Sprintf("任务在“%s”阶段被停止或取消，该模型价格未写入；此前已完成并保存的渠道不受影响。", phase)
+	}
+	if err != nil {
+		return fmt.Sprintf("任务在“%s”阶段失败：%s。该模型价格未写入；此前已完成并保存的渠道不受影响。", phase, err.Error())
+	}
+	return fmt.Sprintf("本次未记录该模型的最终保存结果（批次 #%d，最后阶段：%s）；不能确认价格已写入。请重新预览该分组核对现价，若仍出现此提示，请提供批次编号排查。", run.ID, phase)
+}
+
+func pricingSyncGroupIDs(groups []*Group) []int64 {
+	ids := make([]int64, 0, len(groups))
+	for _, group := range groups {
+		ids = append(ids, group.ID)
+	}
+	return ids
+}
+
+func pricingSyncCoverageReason(rebuild PricingSyncRebuild) string {
+	if len(rebuild.Blocked) == 0 {
+		return "尚未取得全部关联账号的完整实时模型列表"
+	}
+	items := make([]string, 0, len(rebuild.Blocked))
+	seen := map[string]bool{}
+	for _, blocked := range rebuild.Blocked {
+		item := fmt.Sprintf("账号“%s”(#%d)：%s", blocked.Name, blocked.AccountID, blocked.Reason)
+		if !seen[item] {
+			seen[item] = true
+			items = append(items, item)
+		}
+	}
+	if len(items) > 3 {
+		return strings.Join(items[:3], "；") + fmt.Sprintf("；另有 %d 项，详见本次渠道重建检查", len(items)-3)
+	}
+	return strings.Join(items, "；")
+}
+
+func pricingSyncDisplayError(err error) string {
+	var applicationError *infraerrors.ApplicationError
+	if errors.As(err, &applicationError) {
+		return applicationError.Message
+	}
+	return err.Error()
+}
+
+func pricingSyncChannelSaveFailure(runID int64, name string, err error) string {
+	reason := "存储服务写入失败，请重试；若持续失败，请提供批次编号查看服务日志"
+	switch {
+	case errors.Is(err, ErrPricingSyncConflict):
+		reason = "任务设置、账号状态或渠道配置已变化，或任务已停止，系统拒绝覆盖；请刷新设置后重新预览并执行"
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "保存操作超时，请检查数据库连接后重试"
+	case errors.Is(err, context.Canceled):
+		reason = "保存操作已取消，请重新预览后执行"
+	default:
+		var applicationError *infraerrors.ApplicationError
+		if errors.As(err, &applicationError) {
+			reason = applicationError.Message
+		}
+	}
+	return fmt.Sprintf("渠道“%s”保存失败（批次 #%d）：%s。本次渠道变更未提交，原配置保留。", name, runID, reason)
 }
 
 func pricingSyncLocked(locked []string, model string) bool {

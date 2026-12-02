@@ -132,6 +132,21 @@ describe('PricingSyncView', () => {
     wrapper.unmount()
   })
 
+  it('includes unchanged prices in adopted results instead of issues', async () => {
+    const record = run()
+    record.details[0]!.models![0]!.status = 'unchanged'
+    record.details[0]!.models![0]!.reason = '价格一致，无需重新写入；清理暂缓：账号关闭调度'
+    mocks.listRuns.mockResolvedValue([record]); mocks.getRun.mockResolvedValue(record)
+    const wrapper = mountView(); await flushPromises()
+    await wrapper.get('[aria-label="admin.pricingSync.modelFilter"]').setValue('ready')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).toContain('model-a')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).toContain('价格一致，无需重新写入')
+    await wrapper.get('[aria-label="admin.pricingSync.modelFilter"]').setValue('issue')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).not.toContain('model-a')
+    expect(wrapper.get('[data-testid="diagnostic-list"]').text()).toContain('model-c')
+    wrapper.unmount()
+  })
+
   it('keeps an edited configuration when background status refreshes', async () => {
     const wrapper = mountView(); await flushPromises(); await wrapper.get('[data-testid="sync-enabled"]').setValue(true)
     await button(wrapper, 'refresh').trigger('click'); await flushPromises()
