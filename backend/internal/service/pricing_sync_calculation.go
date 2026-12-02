@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -132,10 +133,26 @@ func (s *PricingSyncService) resolveFXRate(ctx context.Context, preview bool) (P
 	return PricingSyncFXRate{Rate: pricingSyncFXFloor, Source: "保护下限", FetchedAt: time.Now(), Message: "未配置汇率服务，采用保护下限 6.6667"}, nil
 }
 
-func calculatePricingSyncPrice(price ChannelModelPricing, manufacturer string, rate *PricingSyncFXRate, audit *PricingSyncMatchAudit) ChannelModelPricing {
+// 目录声明的低谷时段是 UTC 口径，分时规则按同一口径落地，避免手工换算错误。
+const pricingSyncPeakTimezone = "UTC"
+
+func calculatePricingSyncPrice(price ChannelModelPricing, manufacturer string, rate *PricingSyncFXRate, audit *PricingSyncMatchAudit, card *LiteLLMModelPricing) ChannelModelPricing {
 	original := price.Clone()
 	price = price.Clone()
+
+	// 目录声明了峰谷价时，低谷价才是基础价：先把基准归一到低谷，峰时再由倍率还原。
+	// 倍率与时段都取自目录，不再假设固定的 2 倍或固定时段。
+	peakRatio := 0.0
+	var peakPeriods []ChannelTimePricingPeriod
+	if card != nil && card.OffPeakPricing != nil {
+		price, peakRatio = normalizePricingSyncOffPeak(price, card)
+		peakPeriods = pricingSyncPeakPeriods(card.OffPeakPricing.Windows, peakRatio)
+	}
+
 	if manufacturer == "" {
+		if len(peakPeriods) > 0 {
+			price.TimePricing = &ChannelTimePricing{Timezone: pricingSyncPeakTimezone, WeekdaysOnly: true, Periods: peakPeriods}
+		}
 		if audit != nil {
 			final := price.Clone()
 			audit.Price = &final
@@ -144,7 +161,7 @@ func calculatePricingSyncPrice(price ChannelModelPricing, manufacturer string, r
 	}
 	factor := 1.0
 	calc := &PricingSyncCalculation{Manufacturer: manufacturer, AppliedFX: factor, OriginalPrice: &original}
-	if manufacturer != "" && rate != nil && rate.Rate > 0 {
+	if rate != nil && rate.Rate > 0 {
 		factor = math.Max(rate.Rate, pricingSyncFXFloor)
 		calc.OriginalFX, calc.AppliedFX, calc.FXSource = rate.Rate, factor, rate.Source
 	}
@@ -172,11 +189,12 @@ func calculatePricingSyncPrice(price ChannelModelPricing, manufacturer string, r
 		apply(&price.Intervals[i].CacheReadPrice)
 		apply(&price.Intervals[i].PerRequestPrice)
 	}
-	if manufacturer == "deepseek" {
-		calc.PeakRule = "Asia/Shanghai 工作日 09:00–12:00、14:00–18:00 按 2 倍；周末低谷，沿用系统默认规则"
+	if len(peakPeriods) > 0 {
+		price.TimePricing = &ChannelTimePricing{Timezone: pricingSyncPeakTimezone, WeekdaysOnly: true, Periods: peakPeriods}
+		calc.PeakRule = fmt.Sprintf("%s 工作日 %s 按 %s 倍；倍率与时段取自价格目录 off_peak_pricing",
+			pricingSyncPeakTimezone, pricingSyncPeakWindowText(peakPeriods), strconv.FormatFloat(peakRatio, 'f', -1, 64))
 		calc.OffPeak = map[string]float64{"input": valuePerMillion(price.InputPrice), "output": valuePerMillion(price.OutputPrice), "cache_write": valuePerMillion(price.CacheWritePrice), "cache_read": valuePerMillion(price.CacheReadPrice)}
-		calc.Peak = map[string]float64{"input": calc.OffPeak["input"] * 2, "output": calc.OffPeak["output"] * 2, "cache_write": calc.OffPeak["cache_write"] * 2, "cache_read": calc.OffPeak["cache_read"] * 2}
-		price.TimePricing = defaultDeepseekTimePricing()
+		calc.Peak = map[string]float64{"input": calc.OffPeak["input"] * peakRatio, "output": calc.OffPeak["output"] * peakRatio, "cache_write": calc.OffPeak["cache_write"] * peakRatio, "cache_read": calc.OffPeak["cache_read"] * peakRatio}
 	}
 	if audit != nil {
 		audit.Calculation = calc
@@ -184,6 +202,200 @@ func calculatePricingSyncPrice(price ChannelModelPricing, manufacturer string, r
 		audit.Price = &final
 	}
 	return price
+}
+
+// normalizePricingSyncOffPeak 把候选价卡里仍按目录顶层价（峰价）取的字段归一到低谷价，
+// 并返回目录声明的峰谷倍率。
+//
+// 判断依据是「候选值是否仍等于目录顶层价」，而不是无条件换算：计费层对 DeepSeek
+// 已把目录峰价强制归一为官方低谷价（billing.applyModelSpecificPricingPolicyEx），
+// 这类字段必须原样保留；只有 override_file 等显式钉住峰价、或非 DeepSeek 厂商
+// 从目录直取价格时，才需要在此降一档。目录未声明低谷价的字段（缓存写入、图片、
+// 按次）若仍是峰价口径，按同一倍率折算。
+func normalizePricingSyncOffPeak(price ChannelModelPricing, card *LiteLLMModelPricing) (ChannelModelPricing, float64) {
+	if card == nil || card.OffPeakPricing == nil {
+		return price, 0
+	}
+	offPeak := card.OffPeakPricing
+	ratio := 0.0
+	for _, pair := range [][2]float64{
+		{card.InputCostPerToken, float64OrZero(offPeak.InputCostPerToken)},
+		{card.OutputCostPerToken, float64OrZero(offPeak.OutputCostPerToken)},
+		{card.CacheReadInputTokenCost, float64OrZero(offPeak.CacheReadInputTokenCost)},
+	} {
+		peak, off := pair[0], pair[1]
+		if peak <= 0 || off <= 0 || off >= peak {
+			continue
+		}
+		ratio = peak / off
+		break
+	}
+	if ratio <= 1 {
+		return price, 0
+	}
+	assign := func(target **float64, declared *float64, catalogPeak float64) {
+		if *target == nil || declared == nil || *declared <= 0 || catalogPeak <= 0 {
+			return
+		}
+		if !pricingSyncPriceMatches(**target, catalogPeak) {
+			return
+		}
+		value := *declared
+		*target = &value
+	}
+	assign(&price.InputPrice, offPeak.InputCostPerToken, card.InputCostPerToken)
+	assign(&price.OutputPrice, offPeak.OutputCostPerToken, card.OutputCostPerToken)
+	assign(&price.CacheReadPrice, offPeak.CacheReadInputTokenCost, card.CacheReadInputTokenCost)
+
+	scale := func(target **float64, catalogPeak float64) {
+		if *target == nil || catalogPeak <= 0 || !pricingSyncPriceMatches(**target, catalogPeak) {
+			return
+		}
+		value := **target / ratio
+		*target = &value
+	}
+	scale(&price.CacheWritePrice, card.CacheCreationInputTokenCost)
+	scale(&price.CacheWrite1hPrice, card.CacheCreationInputTokenCostAbove1hr)
+	scale(&price.ImageInputPrice, card.InputCostPerImageToken)
+	scale(&price.ImageOutputPrice, card.OutputCostPerImageToken)
+	return price, ratio
+}
+
+// pricingSyncPriceMatches 判断两个单价是否来自同一个口径（相对误差 1e-6），
+// 用于识别「候选值仍等于目录顶层价」。
+func pricingSyncPriceMatches(candidate, catalog float64) bool {
+	if candidate <= 0 || catalog <= 0 {
+		return false
+	}
+	diff := candidate - catalog
+	if diff < 0 {
+		diff = -diff
+	}
+	scale := candidate
+	if catalog > scale {
+		scale = catalog
+	}
+	return diff/scale <= 1e-6
+}
+
+func float64OrZero(value *float64) float64 {
+	if value == nil {
+		return 0
+	}
+	return *value
+}
+
+// pricingSyncPeakPeriods 由目录声明的低谷时段取补集得到峰时窗口。
+// 只覆盖部分工作日的窗口无法用现有 ChannelTimePricing 表达，按「未覆盖」处理，
+// 即该时段仍按峰价计费（宁可不少收，也不静默降价）。
+func pricingSyncPeakPeriods(windows []OffPeakWindow, ratio float64) []ChannelTimePricingPeriod {
+	if ratio <= 1 || len(windows) == 0 {
+		return nil
+	}
+	const dayMinutes = 24 * 60
+	offPeak := make([]bool, dayMinutes)
+	for _, window := range windows {
+		if !pricingSyncWeekdaysCoverAll(window.Weekdays) {
+			continue
+		}
+		for _, hours := range window.HoursUTC {
+			start, end, ok := parsePricingSyncUTCRange(hours)
+			if !ok {
+				continue
+			}
+			for minute := start; minute < end && minute < dayMinutes; minute++ {
+				offPeak[minute] = true
+			}
+		}
+	}
+	periods := make([]ChannelTimePricingPeriod, 0, 4)
+	for minute := 0; minute < dayMinutes; {
+		if offPeak[minute] {
+			minute++
+			continue
+		}
+		start := minute
+		for minute < dayMinutes && !offPeak[minute] {
+			minute++
+		}
+		periods = append(periods, ChannelTimePricingPeriod{
+			StartTime:  pricingSyncClock(start),
+			EndTime:    pricingSyncClock(minute),
+			Multiplier: ratio,
+		})
+	}
+	return periods
+}
+
+func pricingSyncWeekdaysCoverAll(days []int) bool {
+	if len(days) == 0 {
+		return false
+	}
+	seen := make(map[int]bool, len(days))
+	for _, day := range days {
+		seen[day] = true
+	}
+	for day := 1; day <= 5; day++ {
+		if !seen[day] {
+			return false
+		}
+	}
+	return true
+}
+
+// parsePricingSyncUTCRange 解析 "HH:MM-HH:MM"；结束时间 00:00 表示当日末尾，
+// "00:00-00:00" 表示整日（与目录里 10:00-00:00 这类写法一致）。
+func parsePricingSyncUTCRange(value string) (int, int, bool) {
+	const dayMinutes = 24 * 60
+	parts := strings.Split(strings.TrimSpace(value), "-")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	start, startOK := pricingSyncClockMinutes(parts[0])
+	end, endOK := pricingSyncClockMinutes(parts[1])
+	if !startOK || !endOK {
+		return 0, 0, false
+	}
+	if start == end {
+		return 0, dayMinutes, true
+	}
+	if end == 0 {
+		end = dayMinutes
+	}
+	if end < start {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+func pricingSyncClockMinutes(value string) (int, bool) {
+	parts := strings.Split(strings.TrimSpace(value), ":")
+	if len(parts) != 2 {
+		return 0, false
+	}
+	hour, err := strconv.Atoi(parts[0])
+	if err != nil || hour < 0 || hour > 23 {
+		return 0, false
+	}
+	minute, err := strconv.Atoi(parts[1])
+	if err != nil || minute < 0 || minute > 59 {
+		return 0, false
+	}
+	return hour*60 + minute, true
+}
+
+// pricingSyncClock 输出 HH:mm:ss；当日末尾（24:00）归一为 00:00:00，
+// 与 parseChannelTime 把结束时间 00:00 当作当日末尾的约定一致。
+func pricingSyncClock(minute int) string {
+	return fmt.Sprintf("%02d:%02d:00", (minute/60)%24, minute%60)
+}
+
+func pricingSyncPeakWindowText(periods []ChannelTimePricingPeriod) string {
+	parts := make([]string, 0, len(periods))
+	for _, period := range periods {
+		parts = append(parts, period.StartTime[:5]+"–"+period.EndTime[:5])
+	}
+	return strings.Join(parts, "、")
 }
 
 func valuePerMillion(v *float64) float64 {

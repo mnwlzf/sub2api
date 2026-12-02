@@ -256,6 +256,47 @@ type tokenPriceOverrides struct {
 	input, output, cacheRead bool
 }
 
+// hourWindowList 兼容目录中 hours_utc 的两种写法：
+// 单段字符串 "00:00-00:00"，或字符串数组 ["00:00-01:00","04:00-06:00"]。
+type hourWindowList []string
+
+func (h *hourWindowList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*h = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var single string
+		if err := json.Unmarshal(data, &single); err != nil {
+			return err
+		}
+		*h = hourWindowList{single}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return err
+	}
+	*h = hourWindowList(many)
+	return nil
+}
+
+// OffPeakWindow 描述目录声明的低谷时段，时间口径为 UTC。
+type OffPeakWindow struct {
+	HoursUTC hourWindowList `json:"hours_utc"`
+	Weekdays []int          `json:"weekdays"`
+}
+
+// OffPeakPricing 对应目录条目的 off_peak_pricing：低谷价与低谷时段。
+// 条目未声明该字段时视为统一定价，不生成任何峰谷规则。
+type OffPeakPricing struct {
+	InputCostPerToken       *float64        `json:"input_cost_per_token"`
+	OutputCostPerToken      *float64        `json:"output_cost_per_token"`
+	CacheReadInputTokenCost *float64        `json:"cache_read_input_token_cost"`
+	Windows                 []OffPeakWindow `json:"windows"`
+}
+
 // LiteLLMModelPricing LiteLLM价格数据结构
 // 只保留我们需要的字段，使用指针来处理可能缺失的值
 type LiteLLMModelPricing struct {
@@ -284,6 +325,9 @@ type LiteLLMModelPricing struct {
 	// CacheStorageCostPerTokenPerHour 显式上下文缓存存储单价（每 token 每小时，USD），一般由定价覆盖文件提供，
 	// 配置后优先于内置价（见 BillingService.CacheStoragePricePerTokenHour）。
 	CacheStorageCostPerTokenPerHour float64 `json:"cache_storage_cost_per_token_per_hour"`
+
+	// 顶层价格（峰价）与 off_peak_pricing 声明的低谷价。目录缺省该字段表示统一定价。
+	OffPeakPricing *OffPeakPricing `json:"off_peak_pricing,omitempty"`
 
 	// TokenPricingAbsent 表示源数据中 input/output token 价格均缺失（仅有图片价）。
 	// 此类条目只可用于图片计费，token 计费必须回退到 fallback 或 fail-closed，
@@ -320,6 +364,7 @@ type LiteLLMRawEntry struct {
 	InputCostPerImageToken              *float64 `json:"input_cost_per_image_token"`
 	CacheReadInputImageTokenCost        *float64 `json:"cache_read_input_image_token_cost"`
 	CacheStorageCostPerTokenPerHour     *float64 `json:"cache_storage_cost_per_token_per_hour"`
+	OffPeakPricing                      *OffPeakPricing `json:"off_peak_pricing"`
 }
 
 // PricingService 动态价格服务
@@ -751,6 +796,7 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 			SupportsPromptCaching: entry.SupportsPromptCaching,
 			SupportsServiceTier:   entry.SupportsServiceTier,
 			TokenPricingAbsent:    entry.InputCostPerToken == nil && entry.OutputCostPerToken == nil,
+			OffPeakPricing:        entry.OffPeakPricing,
 		}
 
 		if entry.InputCostPerToken != nil {

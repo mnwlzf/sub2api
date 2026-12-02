@@ -929,7 +929,7 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 					add(PricingSyncDetail{Kind: "exchange_rate", Status: "warning", Message: rate.Message})
 				}
 			}
-			candidate = calculatePricingSyncPrice(candidate, manufacturer, run.ExchangeRate, audit)
+			candidate = calculatePricingSyncPrice(candidate, manufacturer, run.ExchangeRate, audit, cards[priceModel])
 			if exists {
 				old := prices[index].Clone()
 				detail.Before = &old
@@ -1516,8 +1516,14 @@ func (s *PricingSyncService) reference(ctx context.Context, platform, public, mo
 	if sched != nil && len(sched.Tiers) > 1 {
 		result.Intervals = plazaIntervalsFromTiers(sched.Tiers)
 	}
-	if isDeepSeekModel(model) || isDeepSeekModel(public) || platform == PlatformDeepseek {
-		result.TimePricing = defaultDeepseekTimePricing()
+	// 峰谷规则优先由目录条目的 off_peak_pricing 驱动（见 calculatePricingSyncPrice）。
+	// 目录没有声明峰谷、但模型归属 DeepSeek 时，基准价已被计费层强制归一为官方低谷价
+	// （GetModelPricing → applyModelSpecificPricingPolicyEx），因此仍按官方时段 ×2 还原峰价，
+	// 否则高峰会少收一半；其它厂商不做此推断。
+	if card == nil || card.OffPeakPricing == nil {
+		if isDeepSeekModel(model) || isDeepSeekModel(public) || platform == PlatformDeepseek {
+			result.TimePricing = defaultDeepseekTimePricing()
+		}
 	}
 	return result, source, nil
 }

@@ -76,40 +76,73 @@ func TestIsDeepSeekModel(t *testing.T) {
 	}
 }
 
+// pricingSyncDeepseekFlashCatalogCard 复刻远端价格目录里 deepseek-flash 的形状：
+// 顶层是官方峰价（$0.30/$1.20/$0.006），off_peak_pricing 才是低谷价，
+// windows 声明的低谷时段为工作日 00:00-01:00 / 04:00-06:00 / 10:00-00:00 UTC 加周末全天。
+func pricingSyncDeepseekFlashCatalogCard() *LiteLLMModelPricing {
+	return &LiteLLMModelPricing{
+		InputCostPerToken:       3e-7,
+		OutputCostPerToken:      1.2e-6,
+		CacheReadInputTokenCost: 6e-9,
+		LiteLLMProvider:         "deepseek",
+		Mode:                    "chat",
+		OffPeakPricing: &OffPeakPricing{
+			InputCostPerToken:       pricingSyncFloat(1.5e-7),
+			OutputCostPerToken:      pricingSyncFloat(6e-7),
+			CacheReadInputTokenCost: pricingSyncFloat(3e-9),
+			Windows: []OffPeakWindow{
+				{HoursUTC: hourWindowList{"00:00-01:00", "04:00-06:00", "10:00-00:00"}, Weekdays: []int{1, 2, 3, 4, 5}},
+				{HoursUTC: hourWindowList{"00:00-00:00"}, Weekdays: []int{6, 7}},
+			},
+		},
+	}
+}
+
 func TestPricingSyncCalculationAppliesFXAndSharedDeepSeekSchedule(t *testing.T) {
 	s, _, _ := pricingSyncTestSetup(t)
-	s.pricing.pricingData["deepseek-flash"] = &LiteLLMModelPricing{InputCostPerToken: 1.5e-7, OutputCostPerToken: 6e-7, CacheReadInputTokenCost: 3e-9, LiteLLMProvider: "deepseek", Mode: "chat"}
+	catalog := pricingSyncDeepseekFlashCatalogCard()
+	s.pricing.pricingData["deepseek-flash"] = catalog
 	price, _, err := s.reference(context.Background(), PlatformDeepseek, "deepseek-v4.1-flash", "deepseek-flash")
 	require.NoError(t, err)
 	rate := &PricingSyncFXRate{Rate: 7.2, Source: "test", RateDate: "2026-12-01"}
 	audit := &PricingSyncMatchAudit{}
-	calculated := calculatePricingSyncPrice(price, "deepseek", rate, audit)
-	require.InDelta(t, 1.08e-6, *calculated.InputPrice, 1e-15)
-	require.InDelta(t, 4.32e-6, *calculated.OutputPrice, 1e-15)
-	require.Equal(t, "Asia/Shanghai", calculated.TimePricing.Timezone)
+	calculated := calculatePricingSyncPrice(price, "deepseek", rate, audit, catalog)
+	// 基准归一到官方低谷价（$0.15 / $0.60 per MTok），峰时再由目录倍率还原到官方峰价。
+	require.InDelta(t, 1.5e-7*7.2, *calculated.InputPrice, 1e-15)
+	require.InDelta(t, 6e-7*7.2, *calculated.OutputPrice, 1e-15)
+	require.InDelta(t, 3e-9*7.2, *calculated.CacheReadPrice, 1e-15)
+	require.Equal(t, "UTC", calculated.TimePricing.Timezone)
 	require.True(t, calculated.TimePricing.WeekdaysOnly)
+	// 低谷窗口的补集即官方高峰 01:00-04:00 与 06:00-10:00 UTC。
+	require.Len(t, calculated.TimePricing.Periods, 2)
+	require.Equal(t, "01:00:00", calculated.TimePricing.Periods[0].StartTime)
+	require.Equal(t, "04:00:00", calculated.TimePricing.Periods[0].EndTime)
+	require.Equal(t, "06:00:00", calculated.TimePricing.Periods[1].StartTime)
+	require.Equal(t, "10:00:00", calculated.TimePricing.Periods[1].EndTime)
 	require.Equal(t, 2.0, calculated.TimePricing.MultiplierAt(time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)))
+	require.Equal(t, 1.0, calculated.TimePricing.MultiplierAt(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)))
 	require.Equal(t, 1.0, calculated.TimePricing.MultiplierAt(time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)))
 	require.NotNil(t, audit.Calculation)
 	require.InDelta(t, 7.2, audit.Calculation.AppliedFX, 1e-9)
 	require.InDelta(t, 1.08, audit.Calculation.OffPeak["input"], 1e-9)
 	require.InDelta(t, 2.16, audit.Calculation.Peak["input"], 1e-9)
+	// 计费层已把 DeepSeek 目录峰价强制归一为官方低谷价，原值即 1.5e-7，不能再降一档。
 	require.InDelta(t, 1.5e-7, *audit.Calculation.OriginalPrice.InputPrice, 1e-15)
 }
 
 func TestPricingSyncCalculationUsesExchangeRateFloor(t *testing.T) {
-	input := 1.5e-7
-	price := ChannelModelPricing{InputPrice: &input}
-	got := calculatePricingSyncPrice(price, "deepseek", &PricingSyncFXRate{Rate: 6.1}, nil)
-	require.InDelta(t, 1.000005e-6, *got.InputPrice, 1e-15)
+	catalog := pricingSyncDeepseekFlashCatalogCard()
+	got := calculatePricingSyncPrice(ChannelModelPricing{InputPrice: pricingSyncFloat(3e-7)}, "deepseek", &PricingSyncFXRate{Rate: 6.1}, nil, catalog)
+	require.InDelta(t, 1.5e-7*6.6667, *got.InputPrice, 1e-15)
 }
 
 func TestPricingSyncGeneratedDeepSeekCardBillsPeakExactlyOnce(t *testing.T) {
 	s, _, _ := pricingSyncTestSetup(t)
-	s.pricing.pricingData["deepseek-flash"] = &LiteLLMModelPricing{InputCostPerToken: 1.5e-7, OutputCostPerToken: 6e-7, CacheReadInputTokenCost: 3e-9, LiteLLMProvider: "deepseek", Mode: "chat"}
+	catalog := pricingSyncDeepseekFlashCatalogCard()
+	s.pricing.pricingData["deepseek-flash"] = catalog
 	base, _, err := s.reference(context.Background(), PlatformOpenAI, "deepseek-v4.1-flash", "deepseek-flash")
 	require.NoError(t, err)
-	card := calculatePricingSyncPrice(base, "deepseek", &PricingSyncFXRate{Rate: 7.2}, nil)
+	card := calculatePricingSyncPrice(base, "deepseek", &PricingSyncFXRate{Rate: 7.2}, nil, catalog)
 	bs, resolver := newTokenCostTestEnv(t, PlatformOpenAI, []ChannelModelPricing{card}, s.pricing)
 	gid := int64(100)
 	for _, tc := range []struct {
@@ -124,6 +157,71 @@ func TestPricingSyncGeneratedDeepSeekCardBillsPeakExactlyOnce(t *testing.T) {
 		require.NoError(t, err)
 		require.InDelta(t, tc.want, cost.TotalCost, 1e-10)
 	}
+}
+
+func TestPricingSyncPeakWindowsFollowCatalogDeclaration(t *testing.T) {
+	// 换一组低谷窗口，峰时必须随之变成 02:00-08:00，证明时段不是硬编码。
+	catalog := &LiteLLMModelPricing{
+		InputCostPerToken: 1e-6, OutputCostPerToken: 4e-6, LiteLLMProvider: "deepseek", Mode: "chat",
+		OffPeakPricing: &OffPeakPricing{
+			InputCostPerToken:  pricingSyncFloat(4e-7),
+			OutputCostPerToken: pricingSyncFloat(1.6e-6),
+			Windows: []OffPeakWindow{
+				{HoursUTC: hourWindowList{"00:00-02:00", "08:00-00:00"}, Weekdays: []int{1, 2, 3, 4, 5}},
+			},
+		},
+	}
+	got := calculatePricingSyncPrice(ChannelModelPricing{InputPrice: pricingSyncFloat(1e-6), OutputPrice: pricingSyncFloat(4e-6)}, "deepseek", &PricingSyncFXRate{Rate: 7.2}, nil, catalog)
+	require.InDelta(t, 4e-7*7.2, *got.InputPrice, 1e-15)
+	require.NotNil(t, got.TimePricing)
+	require.Len(t, got.TimePricing.Periods, 1)
+	require.Equal(t, "02:00:00", got.TimePricing.Periods[0].StartTime)
+	require.Equal(t, "08:00:00", got.TimePricing.Periods[0].EndTime)
+	require.InDelta(t, 2.5, got.TimePricing.Periods[0].Multiplier, 1e-12)
+}
+
+func TestPricingSyncKeepsDefaultScheduleWhenCatalogDeclaresNoOffPeak(t *testing.T) {
+	// 目录里没有 off_peak_pricing 的模型（如 deepseek-v3.2）：基准价来自计费层强制
+	// 归一的内置低谷常量，仍需保留官方时段 ×2，且不得凭空改动基准价。
+	s, _, _ := pricingSyncTestSetup(t)
+	catalog := &LiteLLMModelPricing{InputCostPerToken: 2.8e-7, OutputCostPerToken: 4.2e-7, LiteLLMProvider: "deepseek", Mode: "chat"}
+	s.pricing.pricingData["deepseek-v3.2"] = catalog
+	price, _, err := s.reference(context.Background(), PlatformDeepseek, "deepseek-v3.2", "deepseek-v3.2")
+	require.NoError(t, err)
+	got := calculatePricingSyncPrice(price, "deepseek", &PricingSyncFXRate{Rate: 7.2}, nil, catalog)
+	require.NotNil(t, got.TimePricing)
+	require.InDelta(t, *price.InputPrice*7.2, *got.InputPrice, 1e-15)
+	require.Equal(t, 2.0, got.TimePricing.MultiplierAt(time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)))
+	require.Equal(t, 1.0, got.TimePricing.MultiplierAt(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)))
+}
+
+func TestPricingSyncIgnoresInconsistentOffPeakDeclaration(t *testing.T) {
+	// off_peak 高于顶层价是脏数据：不生成时段价，价格保持目录原值。
+	catalog := &LiteLLMModelPricing{
+		InputCostPerToken: 1e-7, LiteLLMProvider: "deepseek", Mode: "chat",
+		OffPeakPricing: &OffPeakPricing{
+			InputCostPerToken: pricingSyncFloat(2e-7),
+			Windows:           []OffPeakWindow{{HoursUTC: hourWindowList{"00:00-01:00"}, Weekdays: []int{1, 2, 3, 4, 5}}},
+		},
+	}
+	got := calculatePricingSyncPrice(ChannelModelPricing{InputPrice: pricingSyncFloat(1e-7)}, "deepseek", &PricingSyncFXRate{Rate: 7.2}, nil, catalog)
+	require.Nil(t, got.TimePricing)
+	require.InDelta(t, 1e-7*7.2, *got.InputPrice, 1e-15)
+}
+
+func TestPricingSyncBuiltinDeepSeekKeepsOfficialPeakSchedule(t *testing.T) {
+	// 目录缺该模型、基准价来自内置低谷常量时，仍需按官方时段还原峰价，否则高峰少收一半。
+	s, _, _ := pricingSyncTestSetup(t)
+	delete(s.pricing.pricingData, "deepseek-v4-flash")
+	price, source, err := s.reference(context.Background(), PlatformDeepseek, "deepseek-v4-flash", "deepseek-v4-flash")
+	require.NoError(t, err)
+	require.Equal(t, "builtin", source)
+	require.NotNil(t, price.TimePricing)
+	got := calculatePricingSyncPrice(price, "deepseek", &PricingSyncFXRate{Rate: 7.2}, nil, nil)
+	require.NotNil(t, got.TimePricing)
+	require.InDelta(t, 1.5e-7*7.2, *got.InputPrice, 1e-15)
+	require.Equal(t, 2.0, got.TimePricing.MultiplierAt(time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)))
+	require.Equal(t, 1.0, got.TimePricing.MultiplierAt(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)))
 }
 
 // ---------------------------------------------------------------------------

@@ -65,8 +65,8 @@ func TestPricingSyncClassifiesChineseModelsAcrossAccountPlatforms(t *testing.T) 
 
 func TestPricingSyncRecalculatesFromOriginalReferenceWithoutMutatingIt(t *testing.T) {
 	price := ChannelModelPricing{InputPrice: pricingSyncFloat(1.5e-7), Intervals: []PricingInterval{{InputPrice: pricingSyncFloat(3e-7)}}}
-	first := calculatePricingSyncPrice(price, "deepseek", &PricingSyncFXRate{Rate: 7.2}, nil)
-	second := calculatePricingSyncPrice(price, "deepseek", &PricingSyncFXRate{Rate: 7.3}, nil)
+	first := calculatePricingSyncPrice(price, "deepseek", &PricingSyncFXRate{Rate: 7.2}, nil, nil)
+	second := calculatePricingSyncPrice(price, "deepseek", &PricingSyncFXRate{Rate: 7.3}, nil, nil)
 	require.InDelta(t, 1.5e-7*7.2, *first.InputPrice, 1e-15)
 	require.InDelta(t, 1.5e-7*7.3, *second.InputPrice, 1e-15)
 	require.Equal(t, 1.5e-7, *price.InputPrice)
