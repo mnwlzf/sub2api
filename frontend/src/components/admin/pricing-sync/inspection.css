@@ -2,12 +2,11 @@
 .ps-toolbar { @apply flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 dark:border-gray-800; }
 .ps-split { @apply grid min-w-0 lg:grid-cols-[minmax(240px,0.34fr)_minmax(0,1fr)]; }
 .ps-index { @apply min-w-0 border-b border-gray-200 bg-gray-50/50 dark:border-gray-700 dark:bg-gray-950/20 lg:border-b-0 lg:border-r; }
-.ps-list { @apply max-h-[28rem] overflow-y-auto overscroll-contain lg:max-h-[42rem]; scrollbar-gutter: stable; }
 .ps-list-item { @apply relative block w-full border-b border-gray-100 px-4 py-4 text-left transition hover:bg-white focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 dark:border-gray-800 dark:hover:bg-gray-800; }
 .ps-list-item[aria-pressed='true'] { @apply bg-blue-50 shadow-[inset_3px_0_0_0_#3b82f6] dark:bg-blue-950/30; }
 .ps-detail { @apply min-w-0; }
 .ps-detail-head { @apply space-y-3 border-b border-gray-100 p-4 dark:border-gray-800 sm:p-5; }
-.ps-detail-body { @apply space-y-4 p-4 sm:p-5 lg:h-[34rem] lg:overflow-y-auto lg:overscroll-contain; scrollbar-gutter: stable; }
+.ps-detail-body { @apply space-y-4 p-4 sm:p-5; }
 .ps-heading { @apply text-sm font-semibold text-gray-900 dark:text-gray-100; }
 .ps-label { @apply text-xs font-medium text-gray-500 dark:text-gray-400; }
 .ps-muted { @apply text-xs leading-5 text-gray-500 dark:text-gray-400; }
