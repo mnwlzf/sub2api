@@ -112,6 +112,9 @@ export default {
 
     inactiveGroup: 'Inactive', filterNoFlow: 'No flow in this run', noAccountFlow: 'This account exists in account management but has no flow in the selected run. It has not been checked or synced by this record. Review the run scope, channel skip reasons, and record time.', directoryLoading: 'Searching account management…', directoryCount: 'Account results loaded: {loaded} / {total}', directoryMore: 'Load more accounts', directorySearchHint: 'Search by account name across all pages. Inactive groups are included.', directoryLoadError: 'Could not load accounts. Showing previously loaded data and historical records.', groupDirectoryError: 'Could not load all groups. Only historical groups are shown.', directoryRetry: 'Reload',
     lifecycle: {
+      loadingConfig: 'Loading saved settings',
+      loadingConfigHint: 'Reading saved settings from the server. The task switch remains unconfirmed until loading completes; defaults will not overwrite your settings.',
+      detailRefreshFailed: 'Execution details could not be loaded. Previous details are retained; settings and execution status refresh independently. Select Refresh to retry.',
       pause: 'Pause schedule', paused: 'Schedule paused', scheduled: 'Waiting for schedule', running: 'Running', stopping: 'Stopping remaining work', disconnected: 'Status unconfirmed',
       saveAndStop: 'Save and stop current run', savedScheduled: 'Settings saved. This does not start a run; enabled schedules use the next run time above.', savedStopping: 'Settings saved and the old run was asked to stop. Committed channels are retained. New settings apply on the next scheduled run.',
       stopAccepted: 'Stop request accepted; awaiting worker confirmation. Scheduling remains enabled and the next run is deferred by at least one interval. Pause the schedule to keep it off.',

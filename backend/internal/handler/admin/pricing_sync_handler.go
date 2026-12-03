@@ -17,6 +17,7 @@ func NewPricingSyncHandler(service *service.PricingSyncService) *PricingSyncHand
 	return &PricingSyncHandler{service: service}
 }
 func (h *PricingSyncHandler) GetConfig(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	value, err := h.service.Config(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -51,6 +52,7 @@ func (h *PricingSyncHandler) SaveConfig(c *gin.Context) {
 	response.Success(c, value)
 }
 func (h *PricingSyncHandler) ListRuns(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	runs, err := h.service.History(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -59,6 +61,7 @@ func (h *PricingSyncHandler) ListRuns(c *gin.Context) {
 	response.Success(c, runs)
 }
 func (h *PricingSyncHandler) GetRun(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	id, ok := parsePositiveIDParam(c, "id")
 	if !ok {
 		return

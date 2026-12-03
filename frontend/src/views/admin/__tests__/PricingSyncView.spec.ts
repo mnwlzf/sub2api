@@ -51,6 +51,96 @@ describe('PricingSyncView', () => {
     wrapper.unmount()
   })
 
+  it('does not display disabled defaults or allow editing before settings load', async () => {
+    let finishLoad!: (value: ReturnType<typeof config>) => void
+    mocks.getConfig.mockReturnValueOnce(new Promise(resolve => { finishLoad = resolve }))
+    const wrapper = mountView(); await flushPromises()
+    try {
+      expect(wrapper.get('[data-testid="config-status"]').text()).toContain('admin.pricingSync.lifecycle.loadingConfig')
+      expect(wrapper.find('[data-testid="automation-disabled"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="sync-enabled"]').exists()).toBe(false)
+      expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+      finishLoad({ ...config(), enabled: true, interval_minutes: 60, revision: 5 }); await flushPromises()
+      expect(wrapper.get('[data-testid="sync-enabled"]').element).toHaveProperty('checked', true)
+      expect(wrapper.get('[data-testid="config-status"]').text()).toBe('admin.pricingSync.enabled')
+      expect(wrapper.find('[data-testid="automation-disabled"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="config-loading"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('reports an initial config failure as unknown and recovers without showing disabled', async () => {
+    mocks.getConfig.mockRejectedValueOnce(new Error('Settings unavailable'))
+    const wrapper = mountView(); await flushPromises()
+    try {
+      expect(wrapper.get('[data-testid="config-status"]').text()).toContain('admin.pricingSync.lifecycle.disconnected')
+      expect(wrapper.get('[data-testid="refresh-error"]').text()).toContain('Settings unavailable')
+      expect(wrapper.find('[data-testid="automation-disabled"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="sync-enabled"]').exists()).toBe(false)
+      mocks.getConfig.mockResolvedValue({ ...config(), enabled: true, revision: 2 })
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(wrapper.get('[data-testid="sync-enabled"]').element).toHaveProperty('checked', true)
+      expect(wrapper.find('[data-testid="refresh-error"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('loads settings and continues polling them while execution history is slow', async () => {
+    vi.useFakeTimers()
+    mocks.getConfig.mockResolvedValue({ ...config(), enabled: true, revision: 2 })
+    mocks.listRuns.mockReturnValue(new Promise(() => {}))
+    const wrapper = mountView(); await flushPromises()
+    try {
+      expect(wrapper.get('[data-testid="sync-enabled"]').element).toHaveProperty('checked', true)
+      expect(wrapper.find('[data-testid="automation-disabled"]').exists()).toBe(false)
+      await wrapper.get('[data-testid="sync-platform-scope"]').setValue('openai')
+      expect(button(wrapper, 'save').attributes('disabled')).toBeUndefined()
+      expect(button(wrapper, 'runNow').attributes('disabled')).toBeDefined()
+      await vi.advanceTimersByTimeAsync(8000); await flushPromises()
+      expect(mocks.getConfig.mock.calls.length).toBeGreaterThanOrEqual(3)
+      expect(mocks.listRuns).toHaveBeenCalledOnce()
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it('confirms a saved switch immediately while execution details remain pending', async () => {
+    vi.useFakeTimers()
+    mocks.listRuns.mockResolvedValue([run()])
+    mocks.getRun.mockReturnValue(new Promise(() => {}))
+    mocks.saveConfig.mockImplementation(async value => {
+      const saved = { ...value, revision: value.revision + 1 }
+      mocks.getConfig.mockResolvedValue(saved)
+      return saved
+    })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      await wrapper.get('[data-testid="sync-enabled"]').setValue(true)
+      await button(wrapper, 'save').trigger('click'); await flushPromises()
+      expect(wrapper.get('[data-testid="config-status"]').text()).toBe('admin.pricingSync.enabled')
+      expect(wrapper.find('[data-testid="automation-disabled"]').exists()).toBe(false)
+      expect(button(wrapper, 'save').attributes('disabled')).toBeDefined()
+      expect(button(wrapper, 'runNow').attributes('disabled')).toBeUndefined()
+      const configCalls = mocks.getConfig.mock.calls.length
+      const historyCalls = mocks.listRuns.mock.calls.length
+      await vi.advanceTimersByTimeAsync(8000); await flushPromises()
+      expect(mocks.getConfig.mock.calls.length).toBeGreaterThan(configCalls)
+      expect(mocks.listRuns.mock.calls.length).toBeGreaterThan(historyCalls)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it('keeps settings confirmed and controls usable when only execution details fail', async () => {
+    mocks.getConfig.mockResolvedValue({ ...config(), enabled: true })
+    mocks.listRuns.mockResolvedValue([run()])
+    mocks.getRun.mockRejectedValueOnce(new Error('Details unavailable'))
+    const wrapper = mountView(); await flushPromises()
+    try {
+      expect(wrapper.get('[data-testid="config-status"]').text()).toBe('admin.pricingSync.enabled')
+      expect(wrapper.get('[data-testid="detail-error"]').text()).toContain('Details unavailable')
+      expect(wrapper.find('[data-testid="refresh-error"]').exists()).toBe(false)
+      expect(button(wrapper, 'runNow').attributes('disabled')).toBeUndefined()
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(wrapper.find('[data-testid="detail-error"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('OAuth manifest')
+    } finally { wrapper.unmount() }
+  })
+
   it('allows a read-only preview while disabled without calling the apply endpoint', async () => {
     const wrapper = mountView(); await flushPromises(); await button(wrapper, 'preview').trigger('click'); await flushPromises()
     expect(mocks.preview).not.toHaveBeenCalled()

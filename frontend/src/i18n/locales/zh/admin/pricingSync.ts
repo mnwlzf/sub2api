@@ -112,6 +112,9 @@ export default {
 
     inactiveGroup: '已停用', filterNoFlow: '无本次流程记录', noAccountFlow: '该账号存在于账号管理中，但所选执行记录未记录该账号的流程。这不代表已检查或已同步；请核对该次执行的范围、渠道跳过原因和记录时间。', directoryLoading: '正在查询账号管理数据…', directoryCount: '账号查询已加载 {loaded} / {total}', directoryMore: '加载更多账号', directorySearchHint: '输入账号名称可跨全部分页搜索；分组包含停用分组。', directoryLoadError: '账号管理数据加载失败，当前仅保留已加载数据与历史记录。', groupDirectoryError: '完整分组列表加载失败，当前仅显示历史记录中的分组。', directoryRetry: '重新加载',
     lifecycle: {
+      loadingConfig: '正在读取设置',
+      loadingConfigHint: '正在读取服务器已保存的设置，请稍候。读取完成前不会判断任务是否启用，也不会使用默认值覆盖你的设置。',
+      detailRefreshFailed: '执行详情暂时加载失败，已保留上次详情；设置和执行状态仍独立刷新。可点击“刷新”重试。',
       pause: '暂停自动调度', paused: '自动调度已暂停', scheduled: '等待下次排期', running: '正在执行', stopping: '正在停止后续处理', disconnected: '状态待确认',
       saveAndStop: '保存并停止当前批次', savedScheduled: '设置已保存；不会立即执行，开启状态下按上方时间排期。', savedStopping: '设置已保存，已通知旧批次停止后续处理；已提交的渠道保留。新设置按下次排期执行。',
       stopAccepted: '已接收本次停止请求，等待执行器确认。自动调度仍开启，下次执行时间至少顺延一个周期；如需持续停用，请暂停自动调度。',
