@@ -112,6 +112,9 @@ export default {
 
     inactiveGroup: 'Inactive', filterNoFlow: 'No flow in this run', noAccountFlow: 'This account exists in account management but has no flow in the selected run. It has not been checked or synced by this record. Review the run scope, channel skip reasons, and record time.', directoryLoading: 'Searching account management…', directoryCount: 'Account results loaded: {loaded} / {total}', directoryMore: 'Load more accounts', directorySearchHint: 'Search by account name across all pages. Inactive groups are included.', directoryLoadError: 'Could not load accounts. Showing previously loaded data and historical records.', groupDirectoryError: 'Could not load all groups. Only historical groups are shown.', directoryRetry: 'Reload',
     lifecycle: {
+      scheduleDue: 'Schedule due, awaiting execution',
+      scheduledFor: 'Scheduled time (due)',
+      scheduleDelayed: 'The scheduled time passed over a minute ago and no execution has been confirmed. Refresh to check the latest state. If this persists, check server scheduling and database connectivity. This page does not present overdue times as future runs or start tasks automatically.',
       loadingConfig: 'Loading saved settings',
       loadingConfigHint: 'Reading saved settings from the server. The task switch remains unconfirmed until loading completes; defaults will not overwrite your settings.',
       detailRefreshFailed: 'Execution details could not be loaded. Previous details are retained; settings and execution status refresh independently. Select Refresh to retry.',

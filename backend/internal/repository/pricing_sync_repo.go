@@ -161,15 +161,19 @@ func readPricingSyncConfig(ctx context.Context, q interface {
 }, lock bool) (service.PricingSyncConfig, error) {
 	c := service.DefaultPricingSyncConfig()
 	var raw []byte
+	var revision int64
+	var next *time.Time
 	query := `SELECT config,revision,next_run_at FROM model_pricing_sync_config WHERE id=1`
 	if lock {
 		query += ` FOR UPDATE`
 	}
-	err := q.QueryRowContext(ctx, query).Scan(&raw, &c.Revision, &c.NextRunAt)
+	err := q.QueryRowContext(ctx, query).Scan(&raw, &revision, &next)
 	if err != nil {
 		return c, err
 	}
-	revision, next := c.Revision, c.NextRunAt
+	// Decode independently from the authoritative columns. Unmarshalling a JSON
+	// timestamp into c.NextRunAt reuses its *time.Time and mutates the pointee;
+	// saving only a copy of that pointer would still restore the stale JSON time.
 	if err = json.Unmarshal(raw, &c); err != nil {
 		return c, err
 	}

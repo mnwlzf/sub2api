@@ -21,6 +21,60 @@ func pricingSyncConfigRow(c service.PricingSyncConfig) *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"config", "revision", "next_run_at"}).AddRow(raw, c.Revision, c.NextRunAt)
 }
 
+func TestPricingSyncRepositoryReadsAuthoritativeScheduleColumns(t *testing.T) {
+	old := time.Date(2026, 12, 2, 6, 47, 40, 0, time.FixedZone("UTC+8", 8*3600))
+	future := old.Add(48 * time.Hour)
+	for _, tc := range []struct {
+		name       string
+		jsonNext   *time.Time
+		columnNext *time.Time
+	}{
+		{"advanced column with stale JSON", &old, &future},
+		{"column cleared with stale JSON", &old, nil},
+		{"JSON null with scheduled column", nil, &future},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			c := service.DefaultPricingSyncConfig()
+			c.Enabled, c.Revision, c.NextRunAt = true, 2, tc.jsonNext
+			raw, err := json.Marshal(c)
+			require.NoError(t, err)
+			mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(sqlmock.NewRows([]string{"config", "revision", "next_run_at"}).AddRow(raw, 7, tc.columnNext))
+			got, err := (&pricingSyncRepository{db: db}).GetConfig(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, int64(7), got.Revision)
+			if tc.columnNext == nil {
+				require.Nil(t, got.NextRunAt)
+			} else {
+				require.NotNil(t, got.NextRunAt)
+				require.True(t, tc.columnNext.Equal(*got.NextRunAt), "schedule must use column %v, got %v", tc.columnNext, got.NextRunAt)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestPricingSyncRepositoryScheduledRunRespectsAdvancedColumn(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	c := service.DefaultPricingSyncConfig()
+	c.Enabled = true
+	old, next := time.Now().Add(-48*time.Hour), time.Now().Add(24*time.Hour)
+	c.NextRunAt = &old
+	raw, err := json.Marshal(c)
+	require.NoError(t, err)
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT config,revision,next_run_at`).WillReturnRows(sqlmock.NewRows([]string{"config", "revision", "next_run_at"}).AddRow(raw, c.Revision, next))
+	mock.ExpectRollback()
+	_, got, err := (&pricingSyncRepository{db: db}).StartRun(context.Background(), "scheduled", false, true)
+	require.ErrorIs(t, err, service.ErrPricingSyncBusy)
+	require.True(t, next.Equal(*got.NextRunAt))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestPricingSyncRepositoryRejectsManualRunWhenDisabled(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

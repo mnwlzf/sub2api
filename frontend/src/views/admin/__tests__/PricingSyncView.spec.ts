@@ -149,6 +149,46 @@ describe('PricingSyncView', () => {
     wrapper.unmount()
   })
 
+  it('labels an overdue schedule honestly and replaces it with the updated server schedule', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-03T04:00:00Z'))
+    mocks.getConfig.mockResolvedValue({ ...config(), enabled: true, next_run_at: '2026-12-01T22:47:40Z' })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const header = wrapper.get('[data-testid="sync-workspace-header"]')
+      expect(header.text()).toContain('admin.pricingSync.lifecycle.scheduledFor')
+      expect(wrapper.get('[data-testid="sync-live-state"]').text()).toBe('admin.pricingSync.lifecycle.scheduleDue')
+      expect(wrapper.get('[data-testid="schedule-delayed"]').exists()).toBe(true)
+      mocks.getConfig.mockResolvedValue({ ...config(), enabled: true, next_run_at: '2026-12-03T22:47:40Z' })
+      await button(wrapper, 'refresh').trigger('click'); await flushPromises()
+      expect(header.text()).toContain('admin.pricingSync.nextRun')
+      expect(header.text()).not.toContain('admin.pricingSync.lifecycle.scheduledFor')
+      expect(wrapper.find('[data-testid="schedule-delayed"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="sync-live-state"]').text()).toBe('admin.pricingSync.lifecycle.scheduled')
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it('renders UTC schedule timestamps in Beijing time explicitly', async () => {
+    mocks.getConfig.mockResolvedValue({ ...config(), enabled: true, next_run_at: '2026-12-03T22:47:40Z' })
+    const wrapper = mountView(); await flushPromises()
+    try {
+      const expected = new Date('2026-12-04T06:47:40+08:00').toLocaleString(undefined, { timeZone: 'Asia/Shanghai', hour12: false })
+      expect(wrapper.get('[data-testid="schedule-time"]').text()).toBe(`${expected} (UTC+8)`)
+    } finally { wrapper.unmount() }
+  })
+
+  it('does not report a scheduler delay when the current batch is still running', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-03T04:00:00Z'))
+    mocks.getConfig.mockResolvedValue({ ...config(), enabled: true, next_run_at: '2026-12-01T22:47:40Z' })
+    mocks.listRuns.mockResolvedValue([run('running')]); mocks.getRun.mockResolvedValue(run('running'))
+    const wrapper = mountView(); await flushPromises()
+    try {
+      expect(wrapper.get('[data-testid="sync-live-state"]').text()).toContain('admin.pricingSync.lifecycle.running')
+      expect(wrapper.find('[data-testid="schedule-delayed"]').exists()).toBe(false)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
   it('explains FX, DeepSeek peak pricing, per-card overrides, and schedule rules in settings', async () => {
     const wrapper = mountView(); await flushPromises()
     await wrapper.get('[data-testid="section-settings"]').trigger('click')
