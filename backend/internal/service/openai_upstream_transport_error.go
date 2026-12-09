@@ -149,6 +149,11 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	// 冷却时长按上游分类分流（reachability 30s，proxy auth 10m）。
 	switch class := classifyUpstreamTransportError(err); class {
 	case upstreamTransportReachability, upstreamTransportProxyAuth:
+		// A pool-mode upstream (e.g. a self-hosted cluster restarting) is expected
+		// to come back on its own, so reachability failures only fail the attempt
+		// over instead of cooling the whole pool account down. Rejected proxy
+		// credentials are a local configuration fault and still cool down below.
+		poolModeSkip := class == upstreamTransportReachability && account.IsPoolMode()
 		// 两支抑制来源，按精确度排序（任一命中都抑制；都不命中才照常冷却）：
 		//
 		//  1. 轮换预期窗口：错误由我们自己的 WARP 出口轮换（出口容器重启、隧道中断）
@@ -159,7 +164,8 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 		//     见 openai_learned_proxy_blip_window.go。
 		//
 		// 抑制只影响冷却（不写 DB、不设内存 block），failover 与错误事件照常。
-		if !s.suppressOpenAITransportTempUnschedDuringWarpRotation(ctx, account, safeErr) &&
+		if !poolModeSkip &&
+			!s.suppressOpenAITransportTempUnschedDuringWarpRotation(ctx, account, safeErr) &&
 			!s.suppressOpenAITransportTempUnschedDuringLearnedProxyBlip(ctx, account, err, safeErr) {
 			cooldown := openAITransportReachabilityCooldown
 			if class == upstreamTransportProxyAuth {
