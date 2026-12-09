@@ -184,3 +184,98 @@ func TestPricingSyncFailedProbeNotPricedOrAddedToAccount(t *testing.T) {
 	require.Zero(t, repo.applies)
 	require.Positive(t, repo.last.Warnings)
 }
+
+// 内容完全相同、仅大小写不同 → 视为同一个模型：目录键 "minimax-m4" 必须能被
+// "MiniMax-M4" 精确命中，且追溯里记下目录的原始拼写。
+func TestPricingSyncReferenceCardMatchesWhenOnlyLetterCaseDiffers(t *testing.T) {
+	s, c, calls, _ := pricingSyncAITestSetup(t, `{}`)
+	c.AIEnabled = false
+	s.pricing.pricingData["minimax-m4"] = &LiteLLMModelPricing{
+		InputCostPerToken: 8e-7, OutputCostPerToken: 3.1e-6, CacheReadInputTokenCost: 5e-8,
+		LiteLLMProvider: "minimax", Mode: "chat",
+	}
+	cards := s.pricing.exactPricingSnapshot()
+	p, source, a, err := s.matchReference(context.Background(), c, PlatformMiniMax, "MiniMax-M4", "MiniMax-M4", cards, pricingSyncCatalogHash(cards), map[string]*PricingSyncMatchAudit{}, nil)
+	require.NoError(t, err)
+	require.Zero(t, *calls, "只差大小写属于精确命中，不应触发 AI")
+	require.Equal(t, "exact", a.Method)
+	require.Equal(t, "matched", a.Status)
+	require.Equal(t, "catalog", source)
+	require.Equal(t, "minimax-m4", a.ReferenceModel)
+	require.Contains(t, a.Reason, "仅大小写不同")
+	require.NotNil(t, p.InputPrice)
+	require.InDelta(t, 8e-7, *p.InputPrice, 1e-15)
+	require.InDelta(t, 3.1e-6, *p.OutputPrice, 1e-15)
+}
+
+// 字面命中的那张价卡必须优先：目录同时存在两种拼写时，不能被大小写归一抢走价格。
+func TestPricingSyncLiteralCaseVariantWinsOverCaseFoldedKey(t *testing.T) {
+	s, c, _, _ := pricingSyncAITestSetup(t, `{}`)
+	c.AIEnabled = false
+	s.pricing.pricingData["minimax-m4"] = &LiteLLMModelPricing{InputCostPerToken: 8e-7, OutputCostPerToken: 3.1e-6, Mode: "chat", LiteLLMProvider: "minimax"}
+	s.pricing.pricingData["MiniMax-M4"] = &LiteLLMModelPricing{InputCostPerToken: 1e-6, OutputCostPerToken: 4e-6, Mode: "chat", LiteLLMProvider: "minimax"}
+	cards := s.pricing.exactPricingSnapshot()
+	p, _, a, err := s.matchReference(context.Background(), c, PlatformMiniMax, "MiniMax-M4", "MiniMax-M4", cards, pricingSyncCatalogHash(cards), map[string]*PricingSyncMatchAudit{}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "MiniMax-M4", a.ReferenceModel)
+	require.InDelta(t, 1e-6, *p.InputPrice, 1e-15)
+	// 第三种拼写只能拿到确定性的同一张卡（字典序最小者），不能随机摇摆。
+	p2, _, a2, err := s.matchReference(context.Background(), c, PlatformMiniMax, "MINIMAX-M4", "MINIMAX-M4", cards, pricingSyncCatalogHash(cards), map[string]*PricingSyncMatchAudit{}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "MiniMax-M4", a2.ReferenceModel)
+	require.InDelta(t, 1e-6, *p2.InputPrice, 1e-15)
+}
+
+// 归一只有大小写这一步：带不同后缀的模型不能被借用别家的价格。
+func TestPricingSyncCaseFoldingDoesNotWidenToSuffixedVariant(t *testing.T) {
+	s, c, calls, _ := pricingSyncAITestSetup(t, `{}`)
+	c.AIEnabled = false
+	s.pricing.pricingData["minimax-m4"] = &LiteLLMModelPricing{InputCostPerToken: 8e-7, OutputCostPerToken: 3.1e-6, Mode: "chat", LiteLLMProvider: "minimax"}
+	_, _, a, err := s.matchReference(context.Background(), c, PlatformMiniMax, "minimax-m4-highspeed", "minimax-m4-highspeed", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{}, nil)
+	require.Error(t, err)
+	require.Equal(t, "unmatched", a.Status)
+	require.Empty(t, a.Price)
+	require.Zero(t, *calls)
+}
+
+// 仅大小写不同的别名是空操作，拒绝时必须说明"已按同一个模型处理"。
+func TestPricingSyncAliasRejectsCaseOnlyDifferenceAsRedundant(t *testing.T) {
+	_, err := validatePricingSyncAlias(PricingSyncAlias{SourceModel: "MiniMax-M4", ReferenceModel: "minimax-m4", Enabled: true})
+	require.ErrorContains(t, err, "仅大小写不同")
+	_, err = validatePricingSyncAlias(PricingSyncAlias{SourceModel: "minimax-m4", ReferenceModel: "minimax-m4", Enabled: true})
+	require.ErrorContains(t, err, "不能相同")
+}
+
+// 同一公开模型在多账号下映射成不同大小写的目标时，仍应视为同一个模型而不是"多目标"。
+func TestPricingSyncDistinctTargetsFoldsLetterCaseOnly(t *testing.T) {
+	got := pricingSyncDistinctTargets(map[string]bool{"MiniMax-M4": true, "minimax-m4": true, "  ": true})
+	require.Equal(t, map[string]string{"minimax-m4": "MiniMax-M4"}, got, "大小写归并后取字典序最小拼写")
+	require.Len(t, pricingSyncDistinctTargets(map[string]bool{"MiniMax-M4": true, "MiniMax-M4-Highspeed": true}), 2, "内容不同的目标仍算两个")
+	require.Empty(t, pricingSyncDistinctTargets(map[string]bool{" ": true}))
+}
+
+// 归一函数的边界：字面键优先、只有大小写被忽略、绝不扩展到带后缀的变体。
+func TestPricingSyncFoldKeysPreferLiteralAndIgnoreOnlyCase(t *testing.T) {
+	cards := map[string]*LiteLLMModelPricing{}
+	cards["minimax-m4"] = &LiteLLMModelPricing{InputCostPerToken: 8e-7}
+	cards["MiniMax-M4"] = &LiteLLMModelPricing{InputCostPerToken: 1e-6}
+	cards["minimax-m3"] = &LiteLLMModelPricing{InputCostPerToken: 6e-7}
+	key, ok := pricingSyncFoldCatalogKey(cards, "MiniMax-M4")
+	require.True(t, ok)
+	require.Equal(t, "MiniMax-M4", key, "字面命中的拼写优先")
+	key, ok = pricingSyncFoldCatalogKey(cards, "MINIMAX-M4")
+	require.True(t, ok)
+	require.Equal(t, "MiniMax-M4", key, "多种变体并存时取字典序最小者，结果确定")
+	_, ok = pricingSyncFoldCatalogKey(cards, "minimax-m4-highspeed")
+	require.False(t, ok, "带后缀的变体不得借用小写卡")
+	_, ok = pricingSyncFoldCatalogKey(cards, "")
+	require.False(t, ok)
+
+	fallback := map[string]*ModelPricing{}
+	fallback["minimax-m4"] = &ModelPricing{InputPricePerToken: 8e-7}
+	key, ok = pricingSyncFoldFallbackKey(fallback, "MiniMax-M4")
+	require.True(t, ok)
+	require.Equal(t, "minimax-m4", key)
+	_, ok = pricingSyncFoldFallbackKey(fallback, "minimax-m4-pro")
+	require.False(t, ok)
+}

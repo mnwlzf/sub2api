@@ -907,7 +907,9 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 			model := publicNames[key]
 			platform := platforms[key]
 			detail := PricingSyncDetail{Kind: "model", ChannelID: channelID, Name: name, Platform: platform, Model: model}
-			if len(candidates[key]) != 1 {
+			// 只差大小写的上游目标属于同一个模型；真正的多目标（内容不同）仍然拒绝匹配。
+			targets := pricingSyncDistinctTargets(candidates[key])
+			if len(targets) > 1 {
 				detail.Status = "warning"
 				detail.Message = "该公开模型映射到多个上游目标，无法唯一匹配官方参考价"
 				add(detail)
@@ -949,11 +951,10 @@ func (s *PricingSyncService) execute(run *PricingSyncRun, c PricingSyncConfig) {
 				}
 				continue
 			}
+			// targets 至多一个元素（多目标已在上方拒绝），取值因此是确定的。
 			priceModel := model
-			for target := range candidates[key] {
-				if strings.TrimSpace(target) != "" {
-					priceModel = target
-				}
+			for _, target := range targets {
+				priceModel = target
 			}
 			run.Current = "匹配价格：" + model
 			if err := check(); err != nil {
@@ -1562,10 +1563,17 @@ func (s *PricingSyncService) reference(ctx context.Context, platform, public, mo
 		}
 		return result, "builtin", nil
 	}
-	card := s.pricing.exactPricingSnapshot()[model]
+	snapshot := s.pricing.exactPricingSnapshot()
+	card := snapshot[model]
+	if card == nil {
+		// 与匹配阶段同一规则：字面名未命中时接受"仅大小写不同"的同一名字。
+		if key, ok := pricingSyncFoldCatalogKey(snapshot, model); ok {
+			card = snapshot[key]
+		}
+	}
 	source := "catalog"
 	if card == nil {
-		if _, ok := s.billing.fallbackPrices[strings.ToLower(strings.TrimSpace(model))]; !ok {
+		if _, ok := pricingSyncFoldFallbackKey(s.billing.fallbackPrices, model); !ok {
 			return result, "", errors.New("未匹配到明确参考价，未新增或覆盖定价")
 		}
 		source = "builtin"

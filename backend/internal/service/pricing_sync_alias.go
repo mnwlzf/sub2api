@@ -107,8 +107,13 @@ func validatePricingSyncAlias(alias PricingSyncAlias) (PricingSyncAlias, error) 
 	if len(alias.SourceModel) > 200 || len(alias.ReferenceModel) > 200 || len(alias.Note) > 2000 {
 		return alias, infraerrors.BadRequest("INVALID_PRICING_ALIAS", "模型名称最多 200 个字符，备注最多 2000 个字符")
 	}
+	// 仅大小写不同的两个名字已被参考价匹配视为同一个模型（见 pricingSyncFoldCatalogKey），
+	// 这样的别名不会改变任何取价结果。拒绝时说明原因，避免被误读成功能缺失。
 	if strings.EqualFold(alias.SourceModel, alias.ReferenceModel) {
-		return alias, infraerrors.BadRequest("INVALID_PRICING_ALIAS", "来源模型和参考模型不能相同")
+		if alias.SourceModel == alias.ReferenceModel {
+			return alias, infraerrors.BadRequest("INVALID_PRICING_ALIAS", "来源模型和参考模型不能相同")
+		}
+		return alias, infraerrors.BadRequest("INVALID_PRICING_ALIAS", "两者仅大小写不同，已按同一个模型计费，无需别名")
 	}
 	return alias, nil
 }

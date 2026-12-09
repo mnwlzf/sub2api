@@ -23,12 +23,83 @@ const pricingSyncPromptVersion = "pricing-match-v3-review"
 // The shared media billing helper accepts arbitrary suffixes. Automated
 // matching must only accept the explicitly named built-in cards.
 func pricingSyncExactVideoPrice(model, resolution string) (float64, bool) {
+	// 与 getDefaultGrokImagineImagePrice 一致：先归一大小写，避免只差大小写的
+	// 内置媒体卡被当成未知模型。
+	model = strings.ToLower(strings.TrimSpace(model))
 	switch model {
 	case "grok-imagine-video", "grok-imagine-video-1.5", "grok-imagine-video-1.5-preview":
 		return getDefaultGrokImagineVideoPrice(model, resolution)
 	default:
 		return 0, false
 	}
+}
+
+// pricingSyncFoldCatalogKey 解析目录价格卡的键：字面名优先，未命中时接受"仅大小写
+// 不同"的同一个名字。返回目录中的原始拼写，供后续按同一份目录取价与追溯记录。
+//
+// 归一只有大小写这一步（strings.EqualFold）：前缀、后缀、版本号、通配符一律不处理。
+// "MiniMax-M4" 与 "minimax-m4" 是同一个模型；"minimax-m4" 与
+// "minimax-m4-highspeed" 仍是两个模型，不会被互相借用价格。
+//
+// 同一份目录中若存在多个大小写变体，按字典序取最小者：map 遍历顺序随机，直接返回
+// 首个命中会让同一批任务的价格不稳定。
+func pricingSyncFoldCatalogKey(cards map[string]*LiteLLMModelPricing, model string) (string, bool) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return "", false
+	}
+	if _, ok := cards[model]; ok {
+		return model, true
+	}
+	folded := ""
+	for name := range cards {
+		if !strings.EqualFold(name, model) {
+			continue
+		}
+		if folded == "" || name < folded {
+			folded = name
+		}
+	}
+	return folded, folded != ""
+}
+
+// pricingSyncFoldFallbackKey 与 pricingSyncFoldCatalogKey 同规则，作用于内置兜底价表。
+func pricingSyncFoldFallbackKey(prices map[string]*ModelPricing, model string) (string, bool) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return "", false
+	}
+	if _, ok := prices[model]; ok {
+		return model, true
+	}
+	folded := ""
+	for name := range prices {
+		if !strings.EqualFold(name, model) {
+			continue
+		}
+		if folded == "" || name < folded {
+			folded = name
+		}
+	}
+	return folded, folded != ""
+}
+
+// pricingSyncDistinctTargets 归并同一公开模型的上游目标：只差大小写的目标属于同一个
+// 模型，按小写归并并保留字典序最小的拼写（结果可复现）。内容不同的目标各自保留，
+// 供调用方判定"无法唯一匹配"。
+func pricingSyncDistinctTargets(targets map[string]bool) map[string]string {
+	distinct := make(map[string]string, len(targets))
+	for target := range targets {
+		trimmed := strings.TrimSpace(target)
+		if trimmed == "" {
+			continue
+		}
+		folded := strings.ToLower(trimmed)
+		if current, ok := distinct[folded]; !ok || trimmed < current {
+			distinct[folded] = trimmed
+		}
+	}
+	return distinct
 }
 
 // An audit is an immutable snapshot, including failed and exact matches. No key
@@ -343,26 +414,35 @@ func (s *PricingSyncService) matchReference(ctx context.Context, c PricingSyncCo
 		a.Reason = "任务已取消"
 		return ChannelModelPricing{}, "", a, ctx.Err()
 	}
-	ref := model
-	_, catalog := cards[model]
-	_, builtin := s.billing.fallbackPrices[model]
-	// Dedicated media cards are explicit named references too.
-	_, image := getDefaultGrokImagineImagePrice(model, ImageBillingSize2K)
-	_, video := pricingSyncExactVideoPrice(model, VideoBillingResolution480P)
-	if !catalog && !builtin && !image && !video {
+	// resolve 按"字面名优先、其后仅忽略大小写"解析参考卡，并返回目录中的原始拼写。
+	// 只差大小写的两个名字视为同一个模型；其余任何差异（前缀、后缀、版本号）都不归一。
+	resolve := func(name string) (canonical string, catalog, builtin, media bool) {
+		canonical = name
+		if key, ok := pricingSyncFoldCatalogKey(cards, name); ok {
+			catalog, canonical = true, key
+		} else if key, ok := pricingSyncFoldFallbackKey(s.billing.fallbackPrices, name); ok {
+			builtin, canonical = true, key
+		}
+		// Dedicated media cards are explicit named references too.
+		if _, ok := getDefaultGrokImagineImagePrice(name, ImageBillingSize2K); ok {
+			media = true
+		} else if _, ok := pricingSyncExactVideoPrice(name, VideoBillingResolution480P); ok {
+			media = true
+		}
+		return canonical, catalog, builtin, media
+	}
+	ref, catalog, builtin, media := resolve(model)
+	if !catalog && !builtin && !media {
 		alias, found := aliases[strings.ToLower(platform)+"\x00"+strings.ToLower(model)]
 		if !found {
 			alias, found = aliases["\x00"+strings.ToLower(model)]
 		}
 		if found && alias.Enabled {
-			a.Method, a.Phase, a.Alias, a.ReferenceModel = "alias", "alias", &alias, alias.ReferenceModel
+			a.Method, a.Phase, a.Alias = "alias", "alias", &alias
 			a.Reason = "命中管理员维护的模型别名，按参考价格卡计算"
-			ref = alias.ReferenceModel
-			_, catalog = cards[ref]
-			_, builtin = s.billing.fallbackPrices[ref]
-			_, image = getDefaultGrokImagineImagePrice(ref, ImageBillingSize2K)
-			_, video = pricingSyncExactVideoPrice(ref, VideoBillingResolution480P)
-			if !catalog && !builtin && !image && !video {
+			ref, catalog, builtin, media = resolve(alias.ReferenceModel)
+			a.ReferenceModel = ref
+			if !catalog && !builtin && !media {
 				a.Status, a.Phase, a.Reason = "failed", "failed", "别名指向的价格卡已不在目录中，请修改别名；未采用猜测价格"
 				return ChannelModelPricing{}, "", a, errors.New(a.Reason)
 			}
@@ -411,8 +491,12 @@ func (s *PricingSyncService) matchReference(ctx context.Context, c PricingSyncCo
 			}
 		}
 	} else {
-		a.ReferenceModel = model
+		a.ReferenceModel = ref
 		a.Reason = "完整模型名精确命中系统价格卡"
+		if ref != model {
+			// 只差大小写：按同一个模型处理，但把目录里的实际拼写留在追溯里。
+			a.Reason = "完整模型名仅大小写不同，已按目录拼写 " + ref + " 命中系统价格卡"
+		}
 	}
 	// Pin resolution to the same catalog given to the matcher. A scheduled
 	// catalog reload during an AI request must not change the resulting prices.
