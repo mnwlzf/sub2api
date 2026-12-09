@@ -1622,7 +1622,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 
 	// 免费层门禁：强制 stream:true 并补齐 bash / read 工具（Responses 方言）。
 	// 仅对启用门禁的 OpenCode 账号生效（默认只作用于 -free 模型）。
-	body, err := applyOpenCodeFreeTierGateBody(account, body, openCodeGateDialectResponses)
+	body, err = applyOpenCodeFreeTierGateBody(account, body, openCodeGateDialectResponses)
 	if err != nil {
 		return nil, err
 	}

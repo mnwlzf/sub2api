@@ -464,7 +464,7 @@ func TestCompositeAmbiguousModelChatCompletionsForwardedViaOpenAIGatewayUpstream
 		),
 		OpenAIGateway: handler.NewOpenAIGatewayHandler(
 			openAIGateway, concurrencyService, billingCache, &service.APIKeyService{},
-			nil, nil, nil, nil, cfg,
+			nil, nil, nil, nil, nil, cfg,
 		),
 		AsyncImage: handler.NewAsyncImageHandler(nil, nil),
 	}
