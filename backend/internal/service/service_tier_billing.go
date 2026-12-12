@@ -62,14 +62,19 @@ func serviceTierCostRank(tier string) (rank int, known bool) {
 
 // ResolveOpenAIServiceTierBilling applies the response-tier contract for the
 // selected credential. Public OpenAI API responses declare the actual tier and
-// may lower billing. Endpoints whose declaration is not trustworthy — the
-// private ChatGPT Codex protocol and third-party relays flagged with
-// credentials["response_tier_non_authoritative"] — commonly report the base tier
-// for effective Fast turns, so those credentials retain the final outbound tier
-// while still exposing the observed value.
+// may lower billing. Endpoints whose declaration is not trustworthy retain the
+// final outbound tier while still exposing the observed value:
+//
+//   - the private ChatGPT Codex endpoint reports default for effective
+//     Fast/Ultrafast turns, so OAuth-like credentials always, and OpenAI
+//     API-key credentials explicitly configured for Codex relays via
+//     accounts.extra.openai_ignore_default_service_tier_downgrade, ignore a
+//     terminal "default" echo;
+//   - third-party OpenAI-compatible relays flagged with
+//     credentials["response_tier_non_authoritative"] additionally echo the base
+//     tier as "standard".
 func ResolveOpenAIServiceTierBilling(account *Account, requested, observed string) ServiceTierBillingResolution {
-	if account != nil && openAIResponseBaseTierIsNonAuthoritative(observed) &&
-		(account.IsOpenAIOAuthLike() || account.OpenAIResponseTierIsNonAuthoritative()) {
+	if account != nil && accountIgnoresOpenAIDefaultTierDowngrade(account, observed) {
 		return ServiceTierBillingResolution{
 			Requested: normalizeBillingServiceTier(requested),
 			Observed:  normalizeBillingServiceTier(observed),
@@ -77,6 +82,22 @@ func ResolveOpenAIServiceTierBilling(account *Account, requested, observed strin
 		}
 	}
 	return ResolveBillingServiceTier(requested, observed)
+}
+
+// accountIgnoresOpenAIDefaultTierDowngrade reports whether a base-tier echo from
+// this account's upstream must not lower the bill.
+func accountIgnoresOpenAIDefaultTierDowngrade(account *Account, observed string) bool {
+	if account.IgnoresOpenAIDefaultServiceTierDowngrade() {
+		return codexOAuthResponseTierIsNonAuthoritative(observed)
+	}
+	return account.OpenAIResponseTierIsNonAuthoritative() && openAIResponseBaseTierIsNonAuthoritative(observed)
+}
+
+// codexOAuthResponseTierIsNonAuthoritative reports whether the private Codex
+// protocol only restated the base tier. Flex stays authoritative so the bill
+// still follows a genuine downgrade.
+func codexOAuthResponseTierIsNonAuthoritative(observed string) bool {
+	return normalizeBillingServiceTier(observed) == "default"
 }
 
 // openAIResponseBaseTierIsNonAuthoritative reports whether observed only restates

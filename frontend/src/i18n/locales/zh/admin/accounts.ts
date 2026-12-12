@@ -921,6 +921,11 @@ export default {
           '默认关闭。仅当该 API Key 账号的上游是"同一账号背后多个资源轮转"的池化中转（典型：Azure OpenAI 资源池）时开启。这类上游的 reasoning 密文与 item id 绑定创建它的资源，而 store:false 的客户端每轮都会回放历史，相邻两轮落到不同资源即 400 "The requested item was created under a different Azure OpenAI resource"。开启后出站请求会删除历史回放中的 reasoning / item_reference / compaction 项以及其余 item 的 id 与 encrypted_content，退化为纯内容重放，任何资源都能接受；代价是该账号的跨轮推理链不再复用。',
         longContextBilling: 'API 长上下文计费',
         longContextBillingDesc: '默认关闭。仅当该账号的上游会按模型阈值收取 OpenAI API 长上下文费率时开启。',
+        ignoreDefaultServiceTierDowngrade: '忽略上游 default 档位降级',
+        ignoreDefaultServiceTierDowngradeDesc:
+          '默认关闭。仅对自定义地址生效。若 Codex 中转始终回显 service_tier=default，开启后按出站 Fast / Ultrafast 档位计费。仍接受显式 flex 降级，不会升档。直连 OpenAI 官方 API 时始终按实际档位结算。',
+        ignoreDefaultServiceTierDowngradeCustomBaseUrlHint:
+          '检测到自定义 Base URL：如果该上游后端为第三方或自建 Codex 账号池，建议开启此开关，避免 Fast / Ultrafast 请求被降级按 Standard 计费。',
         responsesWebsocketsV2: 'Responses WebSocket v2',
         responsesWebsocketsV2Desc:
           '默认关闭。开启后可启用 responses_websockets_v2 协议能力（受网关全局开关与账号类型开关约束）。',
@@ -1342,9 +1347,12 @@ export default {
       autoResetCredit: {
 	    title: '自动使用重置卡',
 	    hint: '仅在实际用量达到阈值时使用最早到期的可用卡；默认关闭。无卡或失败时账号保持暂停。',
+	    condition5h: '5h 触发',
+	    condition7d: '7d 触发',
+	    conditionRequired: '请至少选择一个自动用卡触发条件。',
 	    threshold5h: '5h 自动用卡阈值(%)',
 	    threshold7d: '7d 自动用卡阈值(%)',
-	    thresholdHint: '两个窗口独立判断，任一达到自身阈值即触发。可填写 0.1–100，默认均为 100。',
+	    thresholdHint: '勾选的窗口独立判断，任一达到自身阈值即触发。可填写 0.1–100，默认均为 100。',
 	    thresholdInvalid: '自动使用重置卡阈值必须在 0.1% 到 100% 之间。'
 	  },
       // Quota control (Anthropic OAuth/SetupToken only)

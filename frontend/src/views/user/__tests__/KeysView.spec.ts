@@ -316,14 +316,16 @@ describe('user KeysView column settings', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
 
     try {
-      const importButton = getButtonByText(wrapper, 'keys.importToCcSwitch')
+      // 一键导入先选目标，再进 CC-Switch：openai 会问传输方式，其余走原生协议。
+      const importButton = getButtonByText(wrapper, 'keys.quickImport.entry')
       await importButton.trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
-      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      await getButtonByText(wrapper, 'common.cancel').trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).not.toHaveBeenCalled()
 
       await importButton.trigger('click')
+      await wrapper.get('[data-testid="quick-import-ccswitch"]').trigger('click')
       await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).toHaveBeenCalledTimes(1)
