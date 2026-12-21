@@ -458,6 +458,44 @@ func TestNotificationEmailSendDeduplicatesSubscriptionExpiryReminder(t *testing.
 	require.Equal(t, int64(1), smtpServer.messageCount())
 }
 
+func TestNotificationEmailSendWithReceiptReportsRenderedMessageAndDeduplication(t *testing.T) {
+	ctx := context.Background()
+	repo := newNotificationEmailMemorySettingRepo()
+	smtpServer := startNotificationEmailTestSMTPServer(t)
+	require.NoError(t, repo.SetMultiple(ctx, smtpServer.settings()))
+	emailSvc := NewEmailService(repo, nil)
+	svc := NewNotificationEmailService(repo, emailSvc)
+	input := NotificationEmailSendInput{
+		Event:          NotificationEmailEventBalanceLow,
+		RecipientEmail: "user@example.com",
+		RecipientName:  "User",
+		UserID:         42,
+		SourceType:     "balance_low",
+		SourceID:       "42",
+		ReminderKey:    "cycle-1",
+		Variables: map[string]string{
+			"current_balance": "1.25",
+			"threshold":       "10.00",
+			"recharge_url":    "https://example.com/pay",
+		},
+	}
+
+	first, err := svc.SendWithReceipt(ctx, input)
+	require.NoError(t, err)
+	require.True(t, first.Sent)
+	require.False(t, first.Duplicate)
+	require.NotEmpty(t, first.Subject)
+	require.Contains(t, first.HTML, "1.25")
+	require.Equal(t, int64(1), smtpServer.messageCount())
+
+	second, err := svc.SendWithReceipt(ctx, input)
+	require.NoError(t, err)
+	require.False(t, second.Sent)
+	require.True(t, second.Duplicate)
+	require.Equal(t, first.Subject, second.Subject)
+	require.Equal(t, int64(1), smtpServer.messageCount())
+}
+
 func TestNotificationEmailSendRespectsLegacyDeliveryKey(t *testing.T) {
 	ctx := context.Background()
 	repo := newNotificationEmailMemorySettingRepo()

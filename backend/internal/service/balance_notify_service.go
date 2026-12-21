@@ -3,13 +3,17 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"html"
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -46,6 +50,13 @@ type BalanceNotifyService struct {
 	accountRepo              AccountQuotaReader
 	notificationEmailService *NotificationEmailService
 	usageNotifications       *usageNotificationWorker
+	balanceNotifyStore       BalanceNotifyStore
+	balanceNotifyUserReader  BalanceNotifyUserReader
+	lockCache                LeaderLockCache
+	db                       *sql.DB
+	instanceID               string
+	startOnce                sync.Once
+	reminderScheduler        *balanceReminderScheduler
 }
 
 // NewBalanceNotifyService creates a new BalanceNotifyService.
@@ -55,6 +66,7 @@ func NewBalanceNotifyService(emailService *EmailService, settingRepo SettingRepo
 		settingRepo:        settingRepo,
 		accountRepo:        accountRepo,
 		usageNotifications: newUsageNotificationWorker(),
+		instanceID:         uuid.NewString(),
 	}
 }
 
@@ -82,13 +94,19 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, u
 // a later deduction that crosses the threshold again alerts even on the same
 // UTC day, while a replay of the same deduction stays deduplicated.
 func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {
-	s.checkBalanceTransitionWithKey(ctx, user, oldBalance, oldBalance-cost, deductionKey)
+	s.checkBalanceTransitionWithKey(ctx, user, oldBalance, oldBalance-cost, deductionKey, nil)
 }
 
 // checkBalanceTransitionWithKey alerts when the balance moved from at-or-above
 // the threshold to below it. Usage billing passes the committed post-deduction
 // balance directly, so no float re-derivation can shift either side.
-func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey string) {
+func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey string, authoritativePrior *float64) {
+	if s != nil && s.balanceNotifyStore != nil && s.balanceNotifyUserReader != nil {
+		if user != nil {
+			s.evaluateBalanceReminderWithPrior(ctx, user.ID, BalanceNotifyTriggerUsage, authoritativePrior)
+		}
+		return
+	}
 	if !s.canNotifyBalance(user) {
 		return
 	}
@@ -343,10 +361,36 @@ func filterVerifiedEmails(entries []NotifyEmailEntry) []string {
 	return recipients
 }
 
-// collectBalanceNotifyRecipients returns verified, non-disabled email recipients.
-// Only emails with verified=true and disabled=false are included.
+// collectBalanceNotifyRecipients returns the account's primary email followed
+// by verified, non-disabled extra recipients. The primary email is already the
+// account communication address and does not need to be copied into the extra
+// recipient list or re-verified there.
 func (s *BalanceNotifyService) collectBalanceNotifyRecipients(user *User) []string {
-	return filterVerifiedEmails(user.BalanceNotifyExtraEmails)
+	if user == nil {
+		return nil
+	}
+	recipients := make([]string, 0, len(user.BalanceNotifyExtraEmails)+1)
+	seen := make(map[string]bool, len(user.BalanceNotifyExtraEmails)+1)
+	add := func(email string) {
+		email = strings.TrimSpace(email)
+		if email == "" {
+			return
+		}
+		lower := strings.ToLower(email)
+		if seen[lower] {
+			return
+		}
+		seen[lower] = true
+		recipients = append(recipients, email)
+	}
+	add(user.Email)
+	for _, entry := range user.BalanceNotifyExtraEmails {
+		if entry.Disabled || !entry.Verified {
+			continue
+		}
+		add(entry.Email)
+	}
+	return recipients
 }
 
 // sendEmails sends an email to all recipients with shared timeout and error logging.

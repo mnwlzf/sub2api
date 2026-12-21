@@ -1620,6 +1620,16 @@ func applyUserEntityToService(dst *service.User, src *dbent.User) {
 	dst.LastActiveAt = src.LastActiveAt
 	dst.CreatedAt = src.CreatedAt
 	dst.UpdatedAt = src.UpdatedAt
+	// Keep the in-memory user returned by Create aligned with database defaults.
+	// In particular, a newly registered user must not retain the Go zero value
+	// (false) for the default-on balance reminder preference.
+	dst.BalanceNotifyEnabled = src.BalanceNotifyEnabled
+	dst.BalanceNotifyThresholdType = src.BalanceNotifyThresholdType
+	dst.BalanceNotifyThreshold = src.BalanceNotifyThreshold
+	dst.TotalRecharged = src.TotalRecharged
+	if src.BalanceNotifyExtraEmails != "" && src.BalanceNotifyExtraEmails != "[]" {
+		dst.BalanceNotifyExtraEmails = service.ParseNotifyEmails(src.BalanceNotifyExtraEmails)
+	}
 }
 
 func userSignupSourceOrDefault(signupSource string) string {

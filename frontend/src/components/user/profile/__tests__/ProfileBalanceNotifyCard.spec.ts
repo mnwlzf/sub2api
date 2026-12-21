@@ -44,6 +44,42 @@ describe('ProfileBalanceNotifyCard', () => {
     vi.useRealTimers()
   })
 
+  it('shows the primary email auto-delivery note and keeps extra emails optional', () => {
+    const wrapper = mount(ProfileBalanceNotifyCard, {
+      props: {
+        enabled: true, threshold: null, extraEmails: [], systemDefaultThreshold: 5,
+        userEmail: 'owner@example.com'
+      }
+    })
+
+    expect(wrapper.text()).toContain('profile.balanceNotify.primaryEmailAutoReceive')
+    expect(wrapper.text()).toContain('profile.balanceNotify.extraEmailsHint')
+    expect(wrapper.find('[data-testid="balance-notify-primary-email-missing"]').exists()).toBe(false)
+    // The primary email is delivered automatically and must not be pre-filled as an extra email.
+    expect((wrapper.get('input[type="email"]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('asks the user to bind an account email when none is available', () => {
+    const wrapper = mount(ProfileBalanceNotifyCard, {
+      props: { enabled: true, threshold: null, extraEmails: [], systemDefaultThreshold: 5, userEmail: '' }
+    })
+
+    expect(wrapper.get('[data-testid="balance-notify-primary-email-missing"]').text())
+      .toContain('profile.balanceNotify.primaryEmailMissing')
+  })
+
+  it('keeps the backend disabled value and defaults a missing value to enabled', () => {
+    const disabled = mount(ProfileBalanceNotifyCard, {
+      props: { enabled: false, threshold: null, extraEmails: [], systemDefaultThreshold: 5, userEmail: '' }
+    })
+    const fallbackEnabled = mount(ProfileBalanceNotifyCard, {
+      props: { enabled: null, threshold: null, extraEmails: [], systemDefaultThreshold: 5, userEmail: '' }
+    })
+
+    expect((disabled.get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false)
+    expect((fallbackEnabled.get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true)
+  })
+
   it.each(['remove', 'unmount'])('does not start a pending email timer after %s', async (action) => {
     const request = deferred()
     sendNotifyEmailCode.mockReturnValueOnce(request.promise)

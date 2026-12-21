@@ -128,6 +128,17 @@ type NotificationEmailSendInput struct {
 	RawHTMLVariables map[string]string
 }
 
+// NotificationEmailSendReceipt describes what actually happened during a
+// notification send. Subject and HTML contain the rendered message. Sent is
+// false for unsubscribe and delivery-dedup skips.
+type NotificationEmailSendReceipt struct {
+	Subject    string
+	HTML       string
+	Sent       bool
+	Suppressed bool
+	Duplicate  bool
+}
+
 type NotificationEmailUnsubscribeResult struct {
 	Event string `json:"event"`
 	Email string `json:"email"`
@@ -373,22 +384,29 @@ func (s *NotificationEmailService) PreviewTemplate(ctx context.Context, input No
 }
 
 func (s *NotificationEmailService) Send(ctx context.Context, input NotificationEmailSendInput) error {
+	_, err := s.SendWithReceipt(ctx, input)
+	return err
+}
+
+func (s *NotificationEmailService) SendWithReceipt(ctx context.Context, input NotificationEmailSendInput) (NotificationEmailSendReceipt, error) {
+	var receipt NotificationEmailSendReceipt
 	info, normalizedEvent, err := s.eventInfo(input.Event)
 	if err != nil {
-		return notificationEmailTemplateErr(err)
+		return receipt, notificationEmailTemplateErr(err)
 	}
 	recipient := strings.TrimSpace(input.RecipientEmail)
 	if recipient == "" {
-		return nil
+		return receipt, nil
 	}
 	if info.Optional {
 		unsubscribed, err := s.IsUnsubscribed(ctx, recipient, normalizedEvent)
 		if err != nil {
-			return err
+			return receipt, err
 		}
 		if unsubscribed {
 			slog.Info("notification email suppressed by unsubscribe preference", "event", normalizedEvent, "recipient_hash", notificationEmailHash(recipient))
-			return nil
+			receipt.Suppressed = true
+			return receipt, nil
 		}
 	}
 
@@ -398,37 +416,41 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 	}
 	tmpl, err := s.GetTemplate(ctx, normalizedEvent, locale)
 	if err != nil {
-		return notificationEmailTemplateErr(err)
+		return receipt, notificationEmailTemplateErr(err)
 	}
 	variables := s.runtimeVariables(ctx, normalizedEvent, locale, input)
 	rendered, err := renderNotificationEmail(normalizedEvent, tmpl.Subject, tmpl.HTML, variables, input.RawHTMLVariables)
 	if err != nil {
-		return notificationEmailTemplateErr(err)
+		return receipt, notificationEmailTemplateErr(err)
 	}
+	receipt.Subject = rendered.Subject
+	receipt.HTML = rendered.HTML
 
 	deliveryKey := notificationEmailDeliveryKey(normalizedEvent, input.SourceType, input.SourceID, recipient, input.ReminderKey)
 	if deliveryKey != "" {
 		sent, err := s.deliveryExists(ctx, deliveryKey, legacyNotificationEmailDeliveryKey(normalizedEvent, input.SourceType, input.SourceID, recipient, input.ReminderKey))
 		if err != nil {
-			return err
+			return receipt, err
 		}
 		if sent {
-			return nil
+			receipt.Duplicate = true
+			return receipt, nil
 		}
 	}
 
 	if s.emailService == nil {
-		return notificationEmailConfigErr(errors.New("email service is not configured"))
+		return receipt, notificationEmailConfigErr(errors.New("email service is not configured"))
 	}
 	if err := s.emailService.SendEmail(ctx, recipient, rendered.Subject, rendered.HTML); err != nil {
-		return notificationEmailDeliveryErr(err)
+		return receipt, notificationEmailDeliveryErr(err)
 	}
+	receipt.Sent = true
 	if deliveryKey != "" {
 		if err := s.settingRepo.Set(ctx, deliveryKey, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-			return err
+			return receipt, err
 		}
 	}
-	return nil
+	return receipt, nil
 }
 
 func (s *NotificationEmailService) RememberRecipientLocale(ctx context.Context, userID int64, email, acceptLanguage string) {

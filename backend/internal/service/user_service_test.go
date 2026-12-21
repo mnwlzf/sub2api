@@ -719,6 +719,34 @@ func TestNewUserService_FieldsAssignment(t *testing.T) {
 	require.Equal(t, cache, svc.billingCache)
 }
 
+func TestUpdateProfile_BalanceNotifyChangeInvalidatesAuthCache(t *testing.T) {
+	repo := &mockUserRepo{getByIDUser: &User{ID: 7, Email: "user@example.com"}}
+	auth := &mockAuthCacheInvalidator{}
+	svc := NewUserService(repo, nil, auth, nil)
+
+	_, err := svc.UpdateProfile(context.Background(), 7, UpdateProfileRequest{
+		BalanceNotifyEnabled: boolPtr(false),
+	})
+	require.NoError(t, err)
+	auth.mu.Lock()
+	require.Equal(t, []int64{7}, auth.invalidatedUserIDs)
+	auth.mu.Unlock()
+}
+
+func TestToggleNotifyEmail_InvalidatesAuthCache(t *testing.T) {
+	repo := &mockUserRepo{getByIDUser: &User{
+		ID: 7, Email: "user@example.com",
+		BalanceNotifyExtraEmails: []NotifyEmailEntry{{Email: "extra@example.com", Verified: true}},
+	}}
+	auth := &mockAuthCacheInvalidator{}
+	svc := NewUserService(repo, nil, auth, nil)
+
+	require.NoError(t, svc.ToggleNotifyEmail(context.Background(), 7, "extra@example.com", true))
+	auth.mu.Lock()
+	require.Equal(t, []int64{7}, auth.invalidatedUserIDs)
+	auth.mu.Unlock()
+}
+
 func TestUpdateProfile_StoresInlineAvatarWithinLimit(t *testing.T) {
 	raw := []byte("small-avatar")
 	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)

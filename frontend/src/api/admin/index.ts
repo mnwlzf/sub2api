@@ -40,6 +40,7 @@ import pluginsAPI from './plugins'
 import adminStudentVerificationAPI from './studentVerification'
 import codexTicketAPI from './codexTicket'
 import codexDegradationAPI from './codexDegradation'
+import balanceNotifyAPI from './balanceNotify'
 
 /**
  * Unified admin API object for convenient access
@@ -81,7 +82,8 @@ export const adminAPI = {
   plugins: pluginsAPI,
   studentVerifications: adminStudentVerificationAPI,
   codexTicket: codexTicketAPI,
-  codexDegradation: codexDegradationAPI
+  codexDegradation: codexDegradationAPI,
+  balanceNotify: balanceNotifyAPI
 }
 
 export {
@@ -121,7 +123,8 @@ export {
   pluginsAPI,
   adminStudentVerificationAPI,
   codexTicketAPI,
-  codexDegradationAPI
+  codexDegradationAPI,
+  balanceNotifyAPI
 }
 
 export default adminAPI
@@ -131,6 +134,15 @@ export type { AuditLog, AuditLogQuery, AuditLogListResponse } from './audit'
 export type { BalanceHistoryItem } from './users'
 export type { ErrorPassthroughRule, CreateRuleRequest, UpdateRuleRequest } from './errorPassthrough'
 export type { BackupAgentHealth, DataManagementConfig } from './dataManagement'
+export type {
+  BalanceNotifyLog,
+  BalanceNotifyLogDetail,
+  BalanceNotifyLogQuery,
+  BalanceNotifyLogListResponse,
+  BalanceNotifyThresholdType,
+  BalanceNotifyTriggerSource,
+  BalanceNotifyStatus
+} from './balanceNotify'
 export type { TLSFingerprintProfile, CreateProfileRequest, UpdateProfileRequest } from './tlsFingerprintProfile'
 export type { ContentModerationConfig, ContentModerationLog, ModerationMode } from './riskControl'
 export type {

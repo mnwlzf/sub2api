@@ -607,7 +607,13 @@ func notifyBalanceLow(ctx context.Context, p *postUsageBillingParams, deps *bill
 		"threshold", p.User.BalanceNotifyThreshold,
 		"result_has_new_balance", result != nil && result.NewBalance != nil,
 	)
-	deps.balanceNotifyService.checkBalanceTransitionWithKey(ctx, p.User, oldBalance, newBalance, p.DeductionKey)
+	var authoritativePrior *float64
+	if result != nil && result.NewBalance != nil {
+		// Only the transactional result can prove that the previous low episode
+		// ended. A cached request snapshot must not reset delivery state.
+		authoritativePrior = &oldBalance
+	}
+	deps.balanceNotifyService.checkBalanceTransitionWithKey(ctx, p.User, oldBalance, newBalance, p.DeductionKey, authoritativePrior)
 }
 
 // resolveBalanceTransition returns the balance before and after this deduction.

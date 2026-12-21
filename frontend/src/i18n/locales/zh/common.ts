@@ -222,6 +222,7 @@ export default {
     promptTemplatesList: '提示词模板',
     promptRequestEvents: '提示词请求记录',
     auditLogs: '操作日志',
+    balanceNotifyLogs: '余额提醒记录',
   },
 
   // Auth

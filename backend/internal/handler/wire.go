@@ -57,6 +57,7 @@ func ProvideAdminHandlers(
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	claudeResetCredits *service.ClaudeResetCreditService,
+	balanceNotifyHandler *admin.BalanceNotifyHandler,
 ) *AdminHandlers {
 	accountHandler.SetUpstreamBillingProbeService(upstreamBillingProbe)
 	accountHandler.SetOllamaCloudUsageService(ollamaCloudUsage)
@@ -105,6 +106,7 @@ func ProvideAdminHandlers(
 		StudentVerification:    studentVerificationHandler,
 		CodexDiagnostic:        codexDiagnosticHandler,
 		CodexTicket:            codexTicketHandler,
+		BalanceNotify:          balanceNotifyHandler,
 	}
 }
 
@@ -322,6 +324,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewAffiliateHandler,
 	admin.NewComplianceHandler,
 	admin.NewAuditLogHandler,
+	admin.NewBalanceNotifyHandler,
 	admin.NewStudentVerificationHandler,
 	admin.NewCodexDiagnosticHandler,
 	ProvideCodexTicketHandler,

@@ -81,7 +81,9 @@ func (s *BalanceNotifyService) submitUsageNotifications(p *postUsageBillingParam
 	if s == nil || s.usageNotifications == nil || p == nil || p.Cost == nil {
 		return
 	}
-	balanceEnabled := !p.IsSubscriptionBill && p.Cost.ActualCost > 0 && s.canNotifyBalance(p.User)
+	// Always evaluate balance-funded deductions. The fresh database state, not
+	// the request's cached user snapshot, decides whether a reminder is due.
+	balanceEnabled := !p.IsSubscriptionBill && p.Cost.ActualCost > 0 && p.User != nil
 	quotaEnabled := p.Cost.TotalCost > 0 && p.Account != nil && p.Account.SupportsAccountQuota() && p.Account.HasAnyQuotaLimit()
 	if !balanceEnabled && !quotaEnabled {
 		return
@@ -98,6 +100,10 @@ func (s *BalanceNotifyService) submitUsageNotifications(p *postUsageBillingParam
 // Billing persistence belongs to usage tasks and is never dropped here.
 func (s *BalanceNotifyService) Stop() {
 	if s != nil {
+		if s.reminderScheduler != nil {
+			s.reminderScheduler.stopOnce.Do(func() { close(s.reminderScheduler.stopCh) })
+			s.reminderScheduler.wg.Wait()
+		}
 		s.usageNotifications.stop()
 	}
 }

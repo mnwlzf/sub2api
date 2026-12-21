@@ -18,6 +18,23 @@
         </label>
       </div>
 
+      <!-- Account primary email is used automatically; extra emails are optional -->
+      <div
+        v-if="userEmail"
+        class="flex items-start gap-2 rounded-lg bg-blue-50 px-3 py-2.5 text-sm leading-relaxed text-blue-700 dark:bg-blue-900/20 dark:text-blue-300"
+      >
+        <Icon name="mail" size="sm" class="mt-0.5 shrink-0" />
+        <p>{{ t('profile.balanceNotify.primaryEmailAutoReceive', { email: userEmail }) }}</p>
+      </div>
+      <div
+        v-else
+        data-testid="balance-notify-primary-email-missing"
+        class="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2.5 text-sm leading-relaxed text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
+      >
+        <Icon name="exclamationTriangle" size="sm" class="mt-0.5 shrink-0" />
+        <p>{{ t('profile.balanceNotify.primaryEmailMissing') }}</p>
+      </div>
+
       <template v-if="notifyEnabled">
         <!-- Custom threshold with save button -->
         <div>
@@ -157,12 +174,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { userAPI } from '@/api'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import Icon from '@/components/icons/Icon.vue'
 import type { NotifyEmailEntry } from '@/types'
 
 const maxTotalEmails = 3
@@ -178,7 +196,7 @@ interface PendingEmail {
 }
 
 const props = defineProps<{
-  enabled: boolean
+  enabled: boolean | null
   threshold: number | null
   extraEmails: NotifyEmailEntry[]
   systemDefaultThreshold: number
@@ -189,7 +207,7 @@ const { t } = useI18n()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
-const notifyEnabled = ref(props.enabled)
+const notifyEnabled = ref(props.enabled ?? true)
 const customThreshold = ref<number | null>(props.threshold)
 const emailEntries = ref<NotifyEmailEntry[]>([...props.extraEmails])
 const pendingEmails = ref<PendingEmail[]>([])
@@ -209,16 +227,9 @@ const canAddMore = computed(() => {
   return emailEntries.value.length + pendingEmails.value.length < maxTotalEmails
 })
 
-watch(() => props.enabled, (val) => { notifyEnabled.value = val })
+watch(() => props.enabled, (val) => { notifyEnabled.value = val ?? true })
 watch(() => props.threshold, (val) => { customThreshold.value = val })
 watch(() => props.extraEmails, (val) => { emailEntries.value = [...val] })
-
-// When list is empty on mount, pre-fill the add input with user's email
-onMounted(() => {
-  if (emailEntries.value.length === 0 && props.userEmail) {
-    newEmail.value = props.userEmail
-  }
-})
 
 onUnmounted(() => {
   disposed = true

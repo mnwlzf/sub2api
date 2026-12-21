@@ -83,6 +83,11 @@ func RegisterAdminRoutes(
 		// 系统设置
 		registerSettingsRoutes(admin, h, stepUpAuth)
 
+		// 余额提醒邮件记录
+		balanceNotify := admin.Group("/balance-notify")
+		balanceNotify.GET("/logs", h.Admin.BalanceNotify.List)
+		balanceNotify.GET("/logs/:id", h.Admin.BalanceNotify.Get)
+
 		// 数据管理
 		registerDataManagementRoutes(admin, h, stepUpAuth)
 

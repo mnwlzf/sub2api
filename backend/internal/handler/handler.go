@@ -50,6 +50,7 @@ type AdminHandlers struct {
 	StudentVerification    *admin.StudentVerificationHandler
 	CodexDiagnostic        *admin.CodexDiagnosticHandler
 	CodexTicket            *admin.CodexTicketHandler
+	BalanceNotify          *admin.BalanceNotifyHandler
 }
 
 // Handlers contains all HTTP handlers

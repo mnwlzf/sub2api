@@ -486,6 +486,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/balance-notify-logs',
+    name: 'AdminBalanceNotifyLogs',
+    component: () => import('@/views/admin/BalanceNotifyLogsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Balance Notify Logs',
+      titleKey: 'admin.balanceNotifyLogs.title',
+      descriptionKey: 'admin.balanceNotifyLogs.description'
+    }
+  },
+  {
     path: '/admin/users',
     name: 'AdminUsers',
     component: () => import('@/views/admin/UsersView.vue'),

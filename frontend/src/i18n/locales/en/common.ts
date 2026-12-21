@@ -222,6 +222,7 @@ export default {
     promptTemplatesList: 'Prompt Templates',
     promptRequestEvents: 'Prompt Request Records',
     auditLogs: 'Audit Logs',
+    balanceNotifyLogs: 'Balance Notify Logs',
   },
 
   // Auth

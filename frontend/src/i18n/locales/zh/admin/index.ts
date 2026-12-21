@@ -10,6 +10,7 @@ import promptTemplates from './promptTemplates'
 import plugins from './plugins'
 import codex from './codex'
 import pricingSync from './pricingSync'
+import balanceNotifyLogs from './balanceNotifyLogs'
 
 export default {
   ...overview,
@@ -24,4 +25,5 @@ export default {
   ...plugins,
   ...codex,
   ...pricingSync,
+  ...balanceNotifyLogs,
 }
