@@ -12,7 +12,9 @@ import (
 )
 
 const (
-	balanceReminderScanInterval   = time.Minute
+	balanceReminderScanInterval   = 5 * time.Minute
+	balanceReminderScanMaxRuntime = 9 * time.Minute
+	balanceReminderStopTimeout    = 10 * time.Second
 	balanceReminderScanLease      = 5 * time.Minute
 	balanceReminderLeaderLockKey  = "balance:low:reminder:scan:leader"
 	balanceReminderLeaderLockTTL  = 10 * time.Minute
@@ -22,8 +24,8 @@ const (
 type balanceReminderScheduler struct {
 	svc      *BalanceNotifyService
 	interval time.Duration
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	ctx      context.Context
+	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 }
 
@@ -49,6 +51,14 @@ func (s *BalanceNotifyService) SetBalanceNotifyLeaderLock(lockCache LeaderLockCa
 	}
 }
 
+// SetBalanceNotifyScanInterval sets the reconciliation interval before Start.
+// The immediate post-usage reminder is independent of this setting.
+func (s *BalanceNotifyService) SetBalanceNotifyScanInterval(interval time.Duration) {
+	if s != nil && interval > 0 {
+		s.balanceReminderScanInterval = interval
+	}
+}
+
 // Start launches the periodic reconciliation scan. The immediate post-usage
 // check remains enabled; this scan recovers reminders skipped because of
 // configuration changes, disabled instances, queue drops or SMTP failures.
@@ -57,23 +67,28 @@ func (s *BalanceNotifyService) Start() {
 		return
 	}
 	s.startOnce.Do(func() {
-		stopCh := make(chan struct{})
+		interval := s.balanceReminderScanInterval
+		if interval <= 0 {
+			interval = balanceReminderScanInterval
+		}
+		scanCtx, cancel := context.WithCancel(context.Background())
 		s.reminderScheduler = &balanceReminderScheduler{
 			svc:      s,
-			interval: balanceReminderScanInterval,
-			stopCh:   stopCh,
+			interval: interval,
+			ctx:      scanCtx,
+			cancel:   cancel,
 		}
 		s.reminderScheduler.wg.Add(1)
 		go func() {
 			defer s.reminderScheduler.wg.Done()
 			ticker := time.NewTicker(s.reminderScheduler.interval)
 			defer ticker.Stop()
-			s.runBalanceReminderScan()
+			s.runBalanceReminderScanContext(s.reminderScheduler.ctx)
 			for {
 				select {
 				case <-ticker.C:
-					s.runBalanceReminderScan()
-				case <-stopCh:
+					s.runBalanceReminderScanContext(s.reminderScheduler.ctx)
+				case <-s.reminderScheduler.ctx.Done():
 					return
 				}
 			}
@@ -82,16 +97,20 @@ func (s *BalanceNotifyService) Start() {
 }
 
 func (s *BalanceNotifyService) runBalanceReminderScan() {
+	s.runBalanceReminderScanContext(context.Background())
+}
+
+func (s *BalanceNotifyService) runBalanceReminderScanContext(parent context.Context) {
 	if s == nil || s.balanceNotifyStore == nil || s.balanceNotifyUserReader == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, balanceReminderScanMaxRuntime)
 	defer cancel()
 	enabled, globalThreshold, _ := s.getBalanceNotifyConfig(ctx)
 	if !enabled {
 		return
 	}
-	release, ok := tryAcquireSingletonLeaderLock(
+	release, ok := tryAcquireBalanceReminderLeaderLock(
 		ctx, s.lockCache, s.db, balanceReminderLeaderLockKey,
 		s.instanceID, balanceReminderLeaderLockTTL,
 	)
@@ -132,4 +151,27 @@ func (s *BalanceNotifyService) runBalanceReminderScan() {
 
 func newBalanceReminderCycleKey(userID int64) string {
 	return "balance-low:" + uuid.NewString() + ":" + strconv.FormatInt(userID, 10)
+}
+
+// tryAcquireBalanceReminderLeaderLock prefers a PostgreSQL session advisory
+// lock. Unlike a Redis TTL key, PostgreSQL releases it as soon as the owning
+// connection disappears, so a new instance can resume scanning immediately
+// after a restart or crash. Redis remains a fallback when PostgreSQL cannot be
+// used for coordination.
+func tryAcquireBalanceReminderLeaderLock(
+	ctx context.Context,
+	cache LeaderLockCache,
+	db *sql.DB,
+	key string,
+	owner string,
+	fallbackTTL time.Duration,
+) (func(), bool) {
+	if db != nil {
+		release, acquired, err := tryAcquireDBAdvisoryLockWithError(ctx, db, hashAdvisoryLockID(key))
+		if err == nil {
+			return release, acquired
+		}
+		slog.Warn("balance reminder scan: database advisory lock unavailable", "error", err)
+	}
+	return tryAcquireSingletonLeaderLock(ctx, cache, nil, key, owner, fallbackTTL)
 }

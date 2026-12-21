@@ -96,6 +96,7 @@ type Config struct {
 	APIKeyCreate            APIKeyCreateConfig            `mapstructure:"api_key_create"`
 	SubscriptionCache       SubscriptionCacheConfig       `mapstructure:"subscription_cache"`
 	SubscriptionMaintenance SubscriptionMaintenanceConfig `mapstructure:"subscription_maintenance"`
+	BalanceNotify           BalanceNotifyConfig           `mapstructure:"balance_notify"`
 	Dashboard               DashboardCacheConfig          `mapstructure:"dashboard_cache"`
 	DashboardAgg            DashboardAggregationConfig    `mapstructure:"dashboard_aggregation"`
 	UsageCleanup            UsageCleanupConfig            `mapstructure:"usage_cleanup"`
@@ -121,6 +122,12 @@ type Config struct {
 type SimpleModeConfig struct {
 	AutoCreateDefaultGroups bool `mapstructure:"auto_create_default_groups" yaml:"auto_create_default_groups"`
 	GroupIsolation          bool `mapstructure:"group_isolation" yaml:"group_isolation"`
+}
+
+// BalanceNotifyConfig controls the background reconciliation scan for balance
+// reminders. The immediate post-usage reminder is not affected by this interval.
+type BalanceNotifyConfig struct {
+	ScanIntervalSeconds int `mapstructure:"scan_interval_seconds"`
 }
 
 // UsesSharedSimpleModePool reports whether scheduling may ignore account group bindings.
@@ -2577,6 +2584,9 @@ func setDefaults() {
 	viper.SetDefault("dashboard_cache.stats_ttl_seconds", 30)
 	viper.SetDefault("dashboard_cache.stats_refresh_timeout_seconds", 30)
 
+	// Balance reminder reconciliation scan (the post-usage check is immediate)
+	viper.SetDefault("balance_notify.scan_interval_seconds", 300)
+
 	// Dashboard aggregation
 	viper.SetDefault("dashboard_aggregation.enabled", true)
 	viper.SetDefault("dashboard_aggregation.interval_seconds", 60)
@@ -2935,6 +2945,9 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if c.BalanceNotify.ScanIntervalSeconds < 30 || c.BalanceNotify.ScanIntervalSeconds > 86400 {
+		return fmt.Errorf("balance_notify.scan_interval_seconds must be between 30 and 86400")
+	}
 	if c.Gateway.MinOutputTokens < 16 {
 		return fmt.Errorf("gateway.min_output_tokens must be at least 16")
 	}

@@ -865,6 +865,15 @@ dashboard_cache:
   stats_refresh_timeout_seconds: 30
 
 # =============================================================================
+# Balance Reminder Configuration
+# 余额提醒配置（重启生效）
+# =============================================================================
+balance_notify:
+  # Background reconciliation interval in seconds. Post-usage reminders remain immediate.
+  # 补偿扫描间隔（秒），范围 30-86400；扣款后的即时提醒不受该配置影响
+  scan_interval_seconds: 300
+
+# =============================================================================
 # Dashboard Aggregation Configuration
 # 仪表盘预聚合配置（重启生效）
 # =============================================================================

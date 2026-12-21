@@ -66,7 +66,7 @@ func (s *BalanceNotifyService) evaluateBalanceReminderWithPrior(ctx context.Cont
 	recipients := s.collectBalanceNotifyRecipients(user)
 	if len(recipients) == 0 {
 		slog.Warn("balance reminder: no recipient email", "user_id", userID)
-		if err := s.balanceNotifyStore.ReleaseBalanceNotifyCycleClaim(ctx, userID, cycleKey); err != nil {
+		if err := s.releaseBalanceNotifyCycleClaim(userID, cycleKey); err != nil {
 			slog.Warn("balance reminder: release no-recipient claim failed", "user_id", userID, "error", err)
 		}
 		return
@@ -74,6 +74,10 @@ func (s *BalanceNotifyService) evaluateBalanceReminderWithPrior(ctx context.Cont
 
 	allDone := true
 	for _, recipient := range recipients {
+		if ctx.Err() != nil {
+			allDone = false
+			break
+		}
 		sent, err := s.deliverBalanceReminder(ctx, user, recipient, threshold, rechargeURL, cycleKey, trigger)
 		if err == nil {
 			continue
@@ -84,14 +88,28 @@ func (s *BalanceNotifyService) evaluateBalanceReminderWithPrior(ctx context.Cont
 		}
 	}
 	if allDone {
-		if err := s.balanceNotifyStore.MarkBalanceNotifyCycleSent(ctx, userID, cycleKey); err != nil {
+		if err := s.markBalanceNotifyCycleSent(userID, cycleKey); err != nil {
 			slog.Warn("balance reminder: mark cycle sent failed", "user_id", userID, "error", err)
 		}
 		return
 	}
-	if err := s.balanceNotifyStore.ReleaseBalanceNotifyCycleClaim(ctx, userID, cycleKey); err != nil {
+	if err := s.releaseBalanceNotifyCycleClaim(userID, cycleKey); err != nil {
 		slog.Warn("balance reminder: release retry claim failed", "user_id", userID, "error", err)
 	}
+}
+
+func (s *BalanceNotifyService) markBalanceNotifyCycleSent(userID int64, cycleKey string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.balanceNotifyStore.MarkBalanceNotifyCycleSent(ctx, userID, cycleKey)
+}
+
+func (s *BalanceNotifyService) releaseBalanceNotifyCycleClaim(userID int64, cycleKey string) error {
+	// Shutdown cancels the scan context. Use a fresh bounded context so a
+	// claimed cycle is released immediately instead of waiting for its lease.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.balanceNotifyStore.ReleaseBalanceNotifyCycleClaim(ctx, userID, cycleKey)
 }
 
 func balanceThresholdType(user *User) string {
@@ -146,6 +164,9 @@ func (s *BalanceNotifyService) deliverBalanceReminder(
 		}
 		if !receipt.Sent {
 			if !shouldFallbackNotificationEmail(err) {
+				if ctx.Err() != nil {
+					return false, err
+				}
 				s.recordBalanceReminderLog(ctx, user, recipient, threshold, trigger, BalanceNotifyStatusFailed, receipt.Subject, receipt.HTML, err.Error())
 				return false, err
 			}
@@ -169,6 +190,9 @@ func (s *BalanceNotifyService) deliverBalanceReminder(
 	sendErr = s.emailService.SendEmail(sendCtx, recipient, subject, body)
 	cancel()
 	if sendErr != nil {
+		if ctx.Err() != nil {
+			return false, sendErr
+		}
 		s.recordBalanceReminderLog(ctx, user, recipient, threshold, trigger, BalanceNotifyStatusFailed, subject, body, sendErr.Error())
 		return false, sendErr
 	}

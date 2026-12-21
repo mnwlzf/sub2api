@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,18 @@ type balanceNotifyTestStore struct {
 	resets       int
 	logs         []BalanceNotifyEmailLog
 	candidateIDs []int64
+}
+
+type blockingBalanceNotifyTestStore struct {
+	*balanceNotifyTestStore
+	started chan struct{}
+	once    sync.Once
+}
+
+func (s *blockingBalanceNotifyTestStore) ListBalanceNotifyCandidateIDs(ctx context.Context, _ int64, _ int, _ float64) ([]int64, error) {
+	s.once.Do(func() { close(s.started) })
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 func (s *balanceNotifyTestStore) ListBalanceNotifyCandidateIDs(_ context.Context, afterID int64, _ int, _ float64) ([]int64, error) {
@@ -172,6 +185,30 @@ func TestRunBalanceReminderScan_SkipsWhenGlobalDisabled(t *testing.T) {
 	svc.runBalanceReminderScan()
 
 	require.Zero(t, store.claims)
+}
+
+func TestBalanceNotifyServiceStopCancelsActiveScanWithinDeadline(t *testing.T) {
+	svc, _, settings := newBalanceNotifyEvaluatorForTest(&User{
+		ID: 7, Email: "u@example.com", Balance: 2, Status: StatusActive, BalanceNotifyEnabled: true,
+	})
+	settings.data[SettingKeyBalanceLowNotifyEnabled] = "true"
+	store := &blockingBalanceNotifyTestStore{
+		balanceNotifyTestStore: &balanceNotifyTestStore{claimResult: false},
+		started:                make(chan struct{}),
+	}
+	svc.SetBalanceNotifyStore(store)
+	svc.Start()
+
+	select {
+	case <-store.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("balance reminder scan did not start")
+	}
+	require.Equal(t, 5*time.Minute, svc.reminderScheduler.interval)
+
+	startedAt := time.Now()
+	svc.Stop()
+	require.Less(t, time.Since(startedAt), 2*time.Second)
 }
 
 func TestEvaluateBalanceReminder_RecordsSuccessfulPrimaryEmailAndMarksCycle(t *testing.T) {

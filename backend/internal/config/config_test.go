@@ -25,6 +25,27 @@ func resetViperWithJWTSecret(t *testing.T) {
 	stubMemoryLimit(t, 0)
 }
 
+func TestBalanceNotifyScanIntervalDefaultsAndEnvironment(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("BALANCE_NOTIFY_SCAN_INTERVAL_SECONDS", "")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 300, cfg.BalanceNotify.ScanIntervalSeconds)
+
+	t.Setenv("BALANCE_NOTIFY_SCAN_INTERVAL_SECONDS", "60")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, 60, cfg.BalanceNotify.ScanIntervalSeconds)
+}
+
+func TestValidateRejectsInvalidBalanceNotifyScanInterval(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	cfg.BalanceNotify.ScanIntervalSeconds = 29
+	require.ErrorContains(t, cfg.Validate(), "balance_notify.scan_interval_seconds")
+}
+
 func stubMemoryLimit(t *testing.T, limit uint64) {
 	t.Helper()
 	original := detectMemoryLimitBytes

@@ -101,8 +101,21 @@ func (s *BalanceNotifyService) submitUsageNotifications(p *postUsageBillingParam
 func (s *BalanceNotifyService) Stop() {
 	if s != nil {
 		if s.reminderScheduler != nil {
-			s.reminderScheduler.stopOnce.Do(func() { close(s.reminderScheduler.stopCh) })
-			s.reminderScheduler.wg.Wait()
+			// Cancel in-flight SMTP and database calls before waiting. This keeps
+			// graceful shutdown bounded even when a scan is midway through a batch.
+			s.reminderScheduler.cancel()
+			done := make(chan struct{})
+			go func() {
+				s.reminderScheduler.wg.Wait()
+				close(done)
+			}()
+			timer := time.NewTimer(balanceReminderStopTimeout)
+			select {
+			case <-done:
+				timer.Stop()
+			case <-timer.C:
+				slog.Warn("balance reminder scheduler did not stop within deadline")
+			}
 		}
 		s.usageNotifications.stop()
 	}

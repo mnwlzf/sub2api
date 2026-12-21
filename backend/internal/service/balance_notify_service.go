@@ -45,18 +45,19 @@ type AccountQuotaReader interface {
 
 // BalanceNotifyService handles balance and quota threshold notifications.
 type BalanceNotifyService struct {
-	emailService             *EmailService
-	settingRepo              SettingRepository
-	accountRepo              AccountQuotaReader
-	notificationEmailService *NotificationEmailService
-	usageNotifications       *usageNotificationWorker
-	balanceNotifyStore       BalanceNotifyStore
-	balanceNotifyUserReader  BalanceNotifyUserReader
-	lockCache                LeaderLockCache
-	db                       *sql.DB
-	instanceID               string
-	startOnce                sync.Once
-	reminderScheduler        *balanceReminderScheduler
+	emailService                *EmailService
+	settingRepo                 SettingRepository
+	accountRepo                 AccountQuotaReader
+	notificationEmailService    *NotificationEmailService
+	usageNotifications          *usageNotificationWorker
+	balanceNotifyStore          BalanceNotifyStore
+	balanceNotifyUserReader     BalanceNotifyUserReader
+	lockCache                   LeaderLockCache
+	db                          *sql.DB
+	instanceID                  string
+	startOnce                   sync.Once
+	reminderScheduler           *balanceReminderScheduler
+	balanceReminderScanInterval time.Duration
 }
 
 // NewBalanceNotifyService creates a new BalanceNotifyService.

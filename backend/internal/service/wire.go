@@ -1106,12 +1106,16 @@ func ProvideBalanceNotifyService(
 	userRepo UserRepository,
 	lockCache LeaderLockCache,
 	db *sql.DB,
+	cfg *config.Config,
 ) *BalanceNotifyService {
 	svc := NewBalanceNotifyService(emailService, settingRepo, accountRepo)
 	svc.SetNotificationEmailService(notificationEmailService)
 	svc.SetBalanceNotifyStore(balanceNotifyStore)
 	svc.SetBalanceNotifyUserReader(userRepo)
 	svc.SetBalanceNotifyLeaderLock(lockCache, db)
+	if cfg != nil {
+		svc.SetBalanceNotifyScanInterval(time.Duration(cfg.BalanceNotify.ScanIntervalSeconds) * time.Second)
+	}
 	svc.Start()
 	return svc
 }
