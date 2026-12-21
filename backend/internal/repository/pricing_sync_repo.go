@@ -42,7 +42,7 @@ func (r *pricingSyncRepository) ListPricingSyncAliases(ctx context.Context, sear
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	result := []service.PricingSyncAlias{}
 	for rows.Next() {
 		item, err := scanPricingSyncAlias(rows)
@@ -86,7 +86,7 @@ func (r *pricingSyncRepository) ListPricingSyncReviews(ctx context.Context, runI
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	items := []service.PricingSyncReview{}
 	for rows.Next() {
 		var item service.PricingSyncReview
@@ -529,7 +529,7 @@ func (r *pricingSyncRepository) Apply(ctx context.Context, plan service.PricingS
 		var groupID int64
 		var platform string
 		if err := rows.Scan(&groupID, &platform); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return 0, err
 		}
 		if len(c.GroupIDs) > 0 {
@@ -541,7 +541,7 @@ func (r *pricingSyncRepository) Apply(ctx context.Context, plan service.PricingS
 				}
 			}
 			if !inScope {
-				rows.Close()
+				_ = rows.Close()
 				return 0, service.ErrPricingSyncConflict
 			}
 		}
@@ -554,14 +554,14 @@ func (r *pricingSyncRepository) Apply(ctx context.Context, plan service.PricingS
 				}
 			}
 			if !inScope {
-				rows.Close()
+				_ = rows.Close()
 				return 0, service.ErrPricingSyncConflict
 			}
 		}
 		count++
 	}
 	scanErr := rows.Err()
-	rows.Close()
+	_ = rows.Close()
 	if scanErr != nil {
 		return 0, scanErr
 	}

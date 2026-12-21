@@ -223,8 +223,6 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 		if apiKeyBodyChanged {
 			requestView = newOpenAIRequestView(body)
-			reqModel, reqStream, promptCacheKey = requestView.Model, requestView.Stream, requestView.PromptCacheKey
-			originalModel = reqModel
 		}
 		// 池化上游（同一账号背后多个资源轮转，典型为 Azure OpenAI 资源池）无法承接
 		// 绑定资源的回放状态：store:false 历史里的 reasoning 密文 / item id 换个资源

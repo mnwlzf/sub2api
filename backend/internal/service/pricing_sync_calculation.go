@@ -45,7 +45,7 @@ func fetchPricingSyncFXRate(ctx context.Context) (*PricingSyncFXRate, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("汇率服务返回 HTTP %d", resp.StatusCode)
 	}
@@ -75,7 +75,10 @@ func pricingSyncChineseManufacturer(platform, model, ref string, card *LiteLLMMo
 			name = name[i+1:]
 		}
 		for _, family := range []string{"deepseek", "kimi", "glm", "chatglm", "qwen", "qwq", "qvq", "minimax", "doubao", "ernie", "hunyuan", "step", "baichuan", "mimo", "longcat", "internlm", "yi"} {
-			if name != family && !strings.HasPrefix(name, family+"-") && !(strings.HasPrefix(name, family) && len(name) > len(family) && name[len(family)] >= '0' && name[len(family)] <= '9') {
+			matchesFamily := name == family ||
+				strings.HasPrefix(name, family+"-") ||
+				(strings.HasPrefix(name, family) && len(name) > len(family) && name[len(family)] >= '0' && name[len(family)] <= '9')
+			if !matchesFamily {
 				continue
 			}
 			switch family {

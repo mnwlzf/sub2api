@@ -14,7 +14,7 @@ import (
 func TestBalanceNotifyRepositoryClaimCycle(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectQuery("UPDATE users").WithArgs(int64(7), 10.0, "new-key", int64(60000)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance_notify_cycle_key"}).AddRow("stored-key"))
 
@@ -30,7 +30,7 @@ func TestBalanceNotifyRepositoryClaimCycle(t *testing.T) {
 func TestBalanceNotifyRepositoryListsOnlyLowPendingCandidates(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectQuery("balance < \\(").WithArgs(10.0, int64(7), 200).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(8).AddRow(9))
 
@@ -45,7 +45,7 @@ func TestBalanceNotifyRepositoryListsOnlyLowPendingCandidates(t *testing.T) {
 func TestBalanceNotifyRepositoryResetsRecoveredCycles(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectExec("balance_notify_cycle_key IS NOT NULL").WithArgs(10.0).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 
@@ -56,7 +56,7 @@ func TestBalanceNotifyRepositoryResetsRecoveredCycles(t *testing.T) {
 func TestBalanceNotifyRepositoryClaimCycleRespectsEligibility(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	// ClaimBalanceNotifyCycle's SQL contains all eligibility/lease guards. When
 	// none of them matches PostgreSQL returns no row and the cycle is not claimed.
 	mock.ExpectQuery("balance_notify_eligible_at IS NOT NULL").
@@ -74,7 +74,7 @@ func TestBalanceNotifyRepositoryClaimCycleRespectsEligibility(t *testing.T) {
 func TestBalanceNotifyRepositoryListLogsFiltersAndOmitsBody(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	created := time.Now().UTC()
 	userID := int64(7)
 	mock.ExpectQuery("SELECT COUNT").WithArgs("%alice%", "failed", "scheduled").
@@ -103,7 +103,7 @@ func TestBalanceNotifyRepositoryListLogsFiltersAndOmitsBody(t *testing.T) {
 func TestBalanceNotifyRepositoryGetLogNotFound(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	mock.ExpectQuery("FROM balance_notify_email_logs").
 		WithArgs(int64(99)).WillReturnError(sql.ErrNoRows)
 

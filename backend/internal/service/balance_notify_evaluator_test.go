@@ -170,7 +170,7 @@ func TestRunBalanceReminderScan_EvaluatesEligibleCandidateFromDatabase(t *testin
 	store.claimResult = false
 	settings.data[SettingKeyBalanceLowNotifyEnabled] = "true"
 
-	svc.runBalanceReminderScan()
+	svc.runBalanceReminderScanContext(context.Background())
 
 	require.Equal(t, 1, store.claims)
 }
@@ -182,7 +182,7 @@ func TestRunBalanceReminderScan_SkipsWhenGlobalDisabled(t *testing.T) {
 	store.candidateIDs = []int64{7}
 	settings.data[SettingKeyBalanceLowNotifyEnabled] = "false"
 
-	svc.runBalanceReminderScan()
+	svc.runBalanceReminderScanContext(context.Background())
 
 	require.Zero(t, store.claims)
 }

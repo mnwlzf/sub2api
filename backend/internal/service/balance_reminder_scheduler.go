@@ -96,10 +96,6 @@ func (s *BalanceNotifyService) Start() {
 	})
 }
 
-func (s *BalanceNotifyService) runBalanceReminderScan() {
-	s.runBalanceReminderScanContext(context.Background())
-}
-
 func (s *BalanceNotifyService) runBalanceReminderScanContext(parent context.Context) {
 	if s == nil || s.balanceNotifyStore == nil || s.balanceNotifyUserReader == nil {
 		return

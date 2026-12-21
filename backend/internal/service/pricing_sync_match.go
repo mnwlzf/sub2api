@@ -261,7 +261,7 @@ func (a *PricingSyncAI) requestDetailed(ctx context.Context, k *APIKey, method, 
 	if err != nil {
 		return nil, "", 0, &pricingSyncRequestError{message: "站内 AI 请求失败或超时，请检查服务与密钥访问限制", retryable: ctx.Err() == nil}
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	id := res.Header.Get("x-request-id")
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, id, res.StatusCode, &pricingSyncRequestError{message: fmt.Sprintf("站内 AI 请求返回 HTTP %d；请检查密钥权限、额度、模型可用性和调用日志", res.StatusCode), retryable: res.StatusCode == 408 || res.StatusCode == 429 || res.StatusCode >= 500}

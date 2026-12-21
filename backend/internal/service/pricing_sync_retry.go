@@ -220,7 +220,7 @@ func (s *PricingSyncService) matchWithRetries(ctx context.Context, c PricingSync
 			return fail(err)
 		}
 		if !attempt.Retryable || n > count {
-			fail(callErr)
+			callErr = fail(callErr)
 			if err := save(); err != nil {
 				return fail(err)
 			}

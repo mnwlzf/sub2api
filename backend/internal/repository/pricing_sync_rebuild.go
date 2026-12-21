@@ -48,7 +48,7 @@ WHERE ag.group_id=ANY($1) AND a.deleted_at IS NULL ORDER BY a.id,ag.group_id FOR
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	seen := map[int64]int{}
 	for rows.Next() {
 		var groupID int64
