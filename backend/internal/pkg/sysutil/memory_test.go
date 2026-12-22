@@ -1,10 +1,12 @@
 package sysutil
 
 import (
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -89,12 +91,12 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.Zero(t, cgroupMemoryLimit(root, self))
 
 		t.Run("symlink", func(t *testing.T) {
-			if err := os.Symlink(filepath.Join(parent, "outside"), filepath.Join(root, "link")); err != nil {
-				if runtime.GOOS == "windows" {
-					t.Skipf("symlink privilege unavailable on Windows: %v", err)
-				}
-				require.NoError(t, err)
+			err := os.Symlink(filepath.Join(parent, "outside"), filepath.Join(root, "link"))
+			const errorPrivilegeNotHeld syscall.Errno = 1314 // Windows ERROR_PRIVILEGE_NOT_HELD
+			if runtime.GOOS == "windows" && errors.Is(err, errorPrivilegeNotHeld) {
+				t.Skipf("symlink privilege unavailable: %v", err)
 			}
+			require.NoError(t, err)
 			writeFile(t, self, "0::/link\n")
 			require.Zero(t, cgroupMemoryLimit(root, self))
 		})
