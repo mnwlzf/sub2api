@@ -231,7 +231,9 @@ func TestPricingSyncCaseFoldingDoesNotWidenToSuffixedVariant(t *testing.T) {
 	s, c, calls, _ := pricingSyncAITestSetup(t, `{}`)
 	c.AIEnabled = false
 	s.pricing.pricingData["minimax-m4"] = &LiteLLMModelPricing{InputCostPerToken: 8e-7, OutputCostPerToken: 3.1e-6, Mode: "chat", LiteLLMProvider: "minimax"}
-	_, _, a, err := s.matchReference(context.Background(), c, PlatformMiniMax, "minimax-m4-highspeed", "minimax-m4-highspeed", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{}, nil)
+	// 上游 v0.2.32 已为 minimax-m4-highspeed 提供官方兜底价，这里改用同族但不存在的后缀，
+	// 仍然验证「只忽略大小写、不借用带后缀变体的价格」。
+	_, _, a, err := s.matchReference(context.Background(), c, PlatformMiniMax, "minimax-m4-highspeed-plus", "minimax-m4-highspeed-plus", s.pricing.exactPricingSnapshot(), "hash", map[string]*PricingSyncMatchAudit{}, nil)
 	require.Error(t, err)
 	require.Equal(t, "unmatched", a.Status)
 	require.Empty(t, a.Price)
